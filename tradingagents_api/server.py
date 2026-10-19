@@ -31,6 +31,7 @@ from .routers import (
     providers,
     realtime,
     screener,
+    stock_list,
     watchlist,
 )
 
@@ -76,6 +77,7 @@ for _router in (
     config,
     cache,
     hot_stocks,
+    stock_list,
 ):
     app.include_router(_router.router)
 

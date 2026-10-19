@@ -620,6 +620,23 @@ export type AstockFeatureKey =
   | "analyst_rating"
   | "consensus_estimate"
   | "institutional_hold"
+  // Phase 15.01: 股东大会（东财 datacenter，个股级）
+  | "shareholder_meeting"
+  // Phase 15.02: 估值分析 + 高管持股（东财 datacenter，个股级）
+  | "valuation_analysis"
+  | "executive_hold"
+  // Phase 15.03: 个股信息聚合面板（akshare F10，个股级）
+  | "stock_info_panel"
+  // Phase 16.02: 财报预约披露（东财 datacenter，个股级）
+  | "disclosure_appoint"
+  // Phase 16.03: 关联交易（东财 datacenter，个股级）
+  | "related_trade"
+  // Phase 16.04: 转融通出借明细（东财 datacenter，个股级，冻结历史）
+  | "lending_detail"
+  // Phase 17.04: 业绩报表（东财 datacenter，个股级）
+  | "earnings_report"
+  // Phase 17.05: 核心题材（东财 F10，个股级）
+  | "core_themes"
   // Phase 12.02: 持仓股东（东财 datacenter/F10，个股级）
   | "holder_num"
   | "free_holders"
@@ -649,7 +666,22 @@ export type AstockFeatureKey =
   | "industry_commodity"
   | "macro_gdp"
   | "macro_cpi"
-  | "macro_pmi";
+  | "macro_pmi"
+  // Phase 17.06: 涨停板行情五池（东财 push2ex，市场-日期型）
+  | "zt_pool"
+  | "dt_pool"
+  | "zb_pool"
+  | "qs_pool"
+  | "cx_pool"
+  // Phase 17.07: 千股千评（东财 datacenter，个股逐日 / 市场最新日）
+  | "stock_comment"
+  // Phase 17.08: 指数成分股（东财 datacenter，13 宽基指数成分快照）
+  | "index_constituents"
+  // Phase 17.09: 一致行动人（东财 datacenter，个股逐期 / 报告期全市场）
+  | "concerted_action"
+  // Phase 17.29: 资金流向历史（东财 push2his fflow daykline，个股级 + 市场级）
+  | "stock_fund_flow_hist"
+  | "market_fund_flow_hist";
 
 export interface AstockFeatureTab {
   key: AstockFeatureKey;
@@ -675,7 +707,30 @@ export const ASTOCK_FEATURE_TABS: AstockFeatureTab[] = [
   { key: "dividend_bonus",     label: "分红送转",  needsAStock: false },
   { key: "earnings_forecast",  label: "业绩预告",  needsAStock: false },
   { key: "analyst_rating",     label: "机构评级",  needsAStock: false },
+  { key: "consensus_estimate", label: "一致预期",  needsAStock: true },
   { key: "institutional_hold", label: "机构持股",  needsAStock: false },
+  { key: "shareholder_meeting", label: "股东大会",  needsAStock: true },
+  // Phase 15.02: 估值分析 + 高管持股（东财 datacenter，个股级）
+  { key: "valuation_analysis", label: "估值分析",  needsAStock: true },
+  { key: "executive_hold",     label: "高管持股",  needsAStock: true },
+  // Phase 15.03: 个股信息聚合面板（akshare F10，个股级）
+  { key: "stock_info_panel",   label: "个股资料",  needsAStock: true },
+  // Phase 16.02: 财报预约披露（东财 datacenter，个股级）
+  { key: "disclosure_appoint", label: "财报披露",  needsAStock: true },
+  // Phase 16.03: 关联交易（东财 datacenter，个股级）
+  { key: "related_trade",     label: "关联交易",  needsAStock: true },
+  // Phase 16.04: 转融通出借明细（东财 datacenter，个股级，冻结历史）
+  { key: "lending_detail",    label: "转融通",    needsAStock: true },
+  // Phase 17.04: 业绩报表（东财 datacenter，个股级）
+  { key: "earnings_report",   label: "业绩报表",  needsAStock: true },
+  // Phase 17.05: 核心题材（东财 F10，个股级）
+  { key: "core_themes",       label: "核心题材",  needsAStock: true },
+  // Phase 17.07: 千股千评（东财 datacenter，个股逐日评测）
+  { key: "stock_comment",     label: "千股千评",  needsAStock: true },
+  // Phase 17.09: 一致行动人（东财 datacenter，个股逐期）
+  { key: "concerted_action",  label: "一致行动人", needsAStock: true },
+  // Phase 17.29: 资金流向历史（东财 push2his fflow daykline，个股级）
+  { key: "stock_fund_flow_hist", label: "资金流历史", needsAStock: true },
   // Phase 12.02: 持仓股东（东财 datacenter/F10，个股级）
   { key: "holder_num",         label: "股东户数",  needsAStock: true },
   { key: "free_holders",       label: "十大流通",  needsAStock: true },
@@ -758,14 +813,30 @@ export interface MarginMarketStatData {
 }
 
 export interface MarginIndustryItem {
+  /** 板块名称（兼容旧字段名 industry）。 */
   industry: string;
-  margin_ratio_pct: number;
-  short_ratio_pct: number;
+  /** 板块名称（RPTA_WEB_BKJYMXN）。 */
+  name?: string;
+  /** 融资余额（元）。 */
+  margin_balance?: number | null;
+  /** 融资余额占比%（占全部板块融资余额）。 */
+  margin_ratio_pct: number | null;
+  /** 融券余额（元）。 */
+  short_balance?: number | null;
+  /** 两融余额（元）。 */
+  total_balance?: number | null;
+  /** 占流通市值比%。 */
+  market_cap_ratio_pct?: number | null;
+  /** 旧契约字段（融券余额占比%）— 新源不再单独提供。 */
+  short_ratio_pct?: number | null;
 }
 
 export interface MarginIndustryData {
   items: MarginIndustryItem[];
   date: string;
+  /** 板块类型：行业 / 概念。 */
+  board_type?: string;
+  total?: number;
 }
 
 export interface CalendarEventGroup {
@@ -1043,6 +1114,50 @@ export interface MarketOverviewData {
   boards: Record<string, BoardRankingItem[]>;
   breadth: MarketBreadth;
   news: MarketNewsItem[];
+}
+
+// ── 全市场行情列表（/api/stock-list）────────────────────────────────────
+
+export type StockListMarket = "all" | "sh" | "sz" | "bj";
+export type StockListBoard = "all" | "main" | "star" | "gem" | "bse";
+
+export interface StockListItem {
+  code: string;
+  name: string;
+  price: number | null;
+  change: number | null;
+  change_pct: number | null;
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  last_close: number | null;
+  volume: number | null;
+  amount: number | null; // 亿元
+  turnover_pct: number | null;
+  pe_ttm: number | null;
+  pb: number | null;
+  amplitude: number | null;
+  mcap_yi: number | null;
+  float_mcap_yi: number | null;
+  volume_ratio: number | null;
+  market: "sh" | "sz" | "bj";
+  board: "main" | "star" | "gem" | "bse";
+}
+
+export interface StockListBreadth {
+  up: number;
+  down: number;
+  flat: number;
+}
+
+export interface StockListResponse {
+  items: StockListItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  breadth: StockListBreadth;
+  as_of: string;
+  source: string;
 }
 
 // ── Phase 10: TongDaXin 数据菜单新模块 ──────────────────────────────────
