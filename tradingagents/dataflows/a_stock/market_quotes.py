@@ -1,13 +1,14 @@
-"""全市场行情快照（约 5,200+ 只 A 股）。
+"""全市场行情快照（约 5,500+ 只 A 股，含北交所）。
 
 为「全市场行情列表」提供一次性批量行情 + 内存缓存 + 过滤/排序/分页。
 
 数据路径：
-    1. 代码全集：``snapshot_recorder.get_all_astock_codes()``（日缓存，0/3/6 开头）。
+    1. 代码全集：``get_universe_codes()``（新浪 hs_a 分页，0/3/6/4/8/92 开头，
+       含北交所，磁盘日缓存 ``.market_universe.json``）。
     2. 批量行情：腾讯 ``qt.gtimg.cn``，按批（默认 800 只/批）并发拉取；
        单批失败不影响其他批。腾讯单次 URL 约 900 只上限，实测 800 稳定。
     3. 降级：腾讯整体失败时读 PostgreSQL ``stock_snapshot_archive`` 最新快照
-       （stream='A'），仅含价格/成交量，PE/PB/市值留空。
+       （stream='A'，仅沪深 0/3/6），仅含价格/成交量，PE/PB/市值留空。
 
 对外接口：
     ``get_market_snapshot(force=False)`` → (rows, as_of, source)
@@ -16,11 +17,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Iterable
 
 logger = logging.getLogger(__name__)
@@ -83,6 +86,98 @@ def board_of(code: str) -> str:
     if code.startswith(("8", "4", "92")):
         return "bse"
     return "main"
+
+
+def _keep_universe_code(code: str) -> bool:
+    """新浪 hs_a 全量里挑 A 股：沪深 (0/3/6) + 北交所 (4/8/92)。
+
+    排除 900xxx（沪 B）——92 开头是北交所 2024-10 起的新代码段，
+    必须在"9 → 沪"规则之前单独判断。
+    """
+    if len(code) != 6 or not code.isdigit():
+        return False
+    if code.startswith("92"):
+        return True
+    return code[0] in ("0", "3", "4", "6", "8")
+
+
+def _tencent_prefix(code: str) -> str:
+    """6 位代码 → 腾讯行情前缀。
+
+    与 utils.get_prefix 的差异：43/83/87/88 等 4/8 开头是北交所
+    （get_prefix 会把 4 开头误判为深市），这里显式归 bj。
+    """
+    if code.startswith("92") or code[0] in ("4", "8"):
+        return "bj"
+    if code.startswith(("6", "9")):
+        return "sh"
+    return "sz"
+
+
+# ── 代码全集（含北交所，新浪 hs_a 分页拉取，日缓存） ────────────────────────
+
+_UNIVERSE_CACHE = Path(__file__).parent / ".market_universe.json"
+_UNIVERSE_CACHE_TTL = 24 * 3600
+
+
+def get_universe_codes() -> list[str]:
+    """全 A 股代码全集（沪深 + 北交所），磁盘缓存 24h。
+
+    新浪 ``Market_Center.getHQNodeData`` 每页硬上限 100 行，
+    hs_a ≈ 5,576 行（含北交所 351 只）→ 约 56 页，冷拉 ≈ 40s。
+    """
+    if _UNIVERSE_CACHE.exists():
+        age = time.time() - _UNIVERSE_CACHE.stat().st_mtime
+        if age < _UNIVERSE_CACHE_TTL:
+            try:
+                codes = json.loads(_UNIVERSE_CACHE.read_text())
+                if codes:
+                    return codes
+            except Exception:
+                pass  # 缓存损坏 → 重新拉取
+
+    import urllib.request
+
+    codes: list[str] = []
+    page = 1
+    while page <= 80:  # 硬上限防死循环
+        url = (
+            "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php"
+            f"/Market_Center.getHQNodeData?page={page}&num=100&sort=symbol&asc=1"
+            "&node=hs_a&symbol=&_s_r_a=init"
+        )
+        req = urllib.request.Request(url)
+        req.add_header("User-Agent", "Mozilla/5.0")
+        req.add_header("Referer", "https://finance.sina.com.cn/")
+        data = None
+        for attempt in range(3):
+            try:
+                raw = urllib.request.urlopen(req, timeout=10).read().decode("utf-8", errors="ignore")
+                data = json.loads(raw)
+                break
+            except Exception as exc:
+                if attempt < 2:
+                    time.sleep(2)
+                else:
+                    logger.warning("universe page %d failed after 3 attempts: %s", page, exc)
+        if not data:
+            break
+        for item in data:
+            code = str(item.get("code", ""))
+            if _keep_universe_code(code):
+                codes.append(code)
+        if len(data) < 100:
+            break
+        page += 1
+        time.sleep(0.1)
+
+    codes = sorted(set(codes))
+    if codes:
+        try:
+            _UNIVERSE_CACHE.write_text(json.dumps(codes))
+        except Exception:
+            pass
+    return codes
 
 
 # ── 腾讯批量解析 ─────────────────────────────────────────────────────────────
@@ -149,9 +244,7 @@ def _fetch_batch(codes: list[str]) -> dict[str, dict[str, Any]]:
         return {}
     import urllib.request
 
-    from .utils import get_prefix
-
-    prefixed = [f"{get_prefix(c)}{c}" for c in codes]
+    prefixed = [f"{_tencent_prefix(c)}{c}" for c in codes]
     url = "https://qt.gtimg.cn/q=" + ",".join(prefixed)
     req = urllib.request.Request(url)
     req.add_header("User-Agent", "Mozilla/5.0")
@@ -168,11 +261,9 @@ def fetch_full_market_quotes(
     batch_size: int = _BATCH_SIZE,
     workers: int = _MAX_WORKERS,
 ) -> dict[str, dict[str, Any]]:
-    """并发批量拉取全市场行情。"""
+    """并发批量拉取全市场行情（含北交所）。"""
     if codes is None:
-        from .snapshot_recorder import get_all_astock_codes
-
-        codes = get_all_astock_codes()
+        codes = get_universe_codes()
     code_list = list(codes)
     if not code_list:
         return {}

@@ -63,6 +63,29 @@ class TestClassification:
         assert mq.board_of("920001") == "bse"
 
 
+class TestUniverseAndPrefix:
+    def test_keep_universe_code(self):
+        # 沪深 + 北交所
+        assert mq._keep_universe_code("600519")
+        assert mq._keep_universe_code("300750")
+        assert mq._keep_universe_code("000001")
+        assert mq._keep_universe_code("430047")   # 北交所
+        assert mq._keep_universe_code("830799")   # 北交所
+        assert mq._keep_universe_code("920001")   # 北交所新代码段
+        # 排除：沪 B 900xxx、非 6 位、非数字
+        assert not mq._keep_universe_code("900901")
+        assert not mq._keep_universe_code("60051")
+        assert not mq._keep_universe_code("ABC123")
+
+    def test_tencent_prefix(self):
+        assert mq._tencent_prefix("600519") == "sh"
+        assert mq._tencent_prefix("000001") == "sz"
+        assert mq._tencent_prefix("300750") == "sz"
+        assert mq._tencent_prefix("920001") == "bj"
+        assert mq._tencent_prefix("830799") == "bj"
+        assert mq._tencent_prefix("430047") == "bj"
+
+
 class TestFilterSortPage:
     def test_total_and_breadth(self):
         out = mq.filter_sort_page(ROWS, page_size=100)
