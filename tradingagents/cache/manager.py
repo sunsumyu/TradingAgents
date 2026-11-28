@@ -447,6 +447,10 @@ class CacheManager:
         self._sqlite = sqlite3.connect(
             str(cache_dir / f"{self._ticker}.db"), check_same_thread=False
         )
+        # check_same_thread=False 允许跨线程共享连接，但 sqlite3 要求调用方自行
+        # 串行化——否则并发 get/set 会间歇性抛 InterfaceError（CI py3.12/3.13
+        # 实测抓到）。实例级叶子锁：持有期不获取其它锁，无死锁链。
+        self._sqlite_lock = threading.Lock()
         self._sqlite.execute("PRAGMA journal_mode=WAL")
         self._sqlite.execute("""
             CREATE TABLE IF NOT EXISTS data_cache (
@@ -514,14 +518,15 @@ class CacheManager:
             finally:
                 self._pg.putconn(conn)
         elif self._sqlite:
-            if feature:
-                cur = self._sqlite.execute(
-                    "DELETE FROM data_cache WHERE data_type = ?", (feature,)
-                )
-            else:
-                cur = self._sqlite.execute("DELETE FROM data_cache")
-            self._sqlite.commit()
-            return cur.rowcount
+            with self._sqlite_lock:
+                if feature:
+                    cur = self._sqlite.execute(
+                        "DELETE FROM data_cache WHERE data_type = ?", (feature,)
+                    )
+                else:
+                    cur = self._sqlite.execute("DELETE FROM data_cache")
+                self._sqlite.commit()
+                return cur.rowcount
         return 0
 
     def stats(self) -> dict:
@@ -545,13 +550,14 @@ class CacheManager:
             finally:
                 self._pg.putconn(conn)
         elif self._sqlite:
-            total = self._sqlite.execute(
-                "SELECT COUNT(*) FROM data_cache"
-            ).fetchone()[0]
-            for row in self._sqlite.execute(
-                "SELECT data_type, COUNT(*) FROM data_cache GROUP BY data_type"
-            ):
-                by_type[row[0]] = row[1]
+            with self._sqlite_lock:
+                total = self._sqlite.execute(
+                    "SELECT COUNT(*) FROM data_cache"
+                ).fetchone()[0]
+                for row in self._sqlite.execute(
+                    "SELECT data_type, COUNT(*) FROM data_cache GROUP BY data_type"
+                ):
+                    by_type[row[0]] = row[1]
         return {
             "ticker": self._ticker,
             "hits": self._hits,
@@ -567,7 +573,7 @@ class CacheManager:
 
     def close(self):
         if self._sqlite:
-            with suppress(Exception):
+            with self._sqlite_lock, suppress(Exception):
                 self._sqlite.close()
 
     # ── PostgreSQL internals ──────────────────────────────────────────────
@@ -693,42 +699,44 @@ class CacheManager:
     # ── SQLite internals ──────────────────────────────────────────────────
 
     def _sqlite_get(self, key: str) -> dict | None:
-        row = self._sqlite.execute(
-            "SELECT result, created_at, data_type FROM data_cache WHERE cache_key = ?",
-            (key,),
-        ).fetchone()
-        if row is None:
-            self._misses += 1
-            return None
-        result_json, created_at, data_type = row
-        effective_ttl = _ttl_for_type(data_type)
-        if time.time() - created_at > effective_ttl:
-            self._sqlite.execute("DELETE FROM data_cache WHERE cache_key = ?", (key,))
-            self._sqlite.commit()
-            self._misses += 1
-            return None
-        try:
-            self._sqlite.execute(
-                "UPDATE data_cache SET access_count = access_count + 1 WHERE cache_key = ?",
+        with self._sqlite_lock:
+            row = self._sqlite.execute(
+                "SELECT result, created_at, data_type FROM data_cache WHERE cache_key = ?",
                 (key,),
-            )
-            self._sqlite.commit()
-        except Exception:
-            pass
-        self._hits += 1
-        return json.loads(result_json)
+            ).fetchone()
+            if row is None:
+                self._misses += 1
+                return None
+            result_json, created_at, data_type = row
+            effective_ttl = _ttl_for_type(data_type)
+            if time.time() - created_at > effective_ttl:
+                self._sqlite.execute("DELETE FROM data_cache WHERE cache_key = ?", (key,))
+                self._sqlite.commit()
+                self._misses += 1
+                return None
+            try:
+                self._sqlite.execute(
+                    "UPDATE data_cache SET access_count = access_count + 1 WHERE cache_key = ?",
+                    (key,),
+                )
+                self._sqlite.commit()
+            except Exception:
+                pass
+            self._hits += 1
+            return json.loads(result_json)
 
     def _sqlite_set(self, key: str, feature: str, data: Any) -> None:
-        try:
-            self._sqlite.execute(
-                """INSERT OR REPLACE INTO data_cache
-                   (cache_key, data_type, result, created_at, access_count)
-                   VALUES (?, ?, ?, ?, 1)""",
-                (key, feature, json.dumps(data, ensure_ascii=False), time.time()),
-            )
-            self._sqlite.commit()
-        except Exception as exc:
-            logger.warning("SQLite cache write failed: %s", exc)
+        with self._sqlite_lock:
+            try:
+                self._sqlite.execute(
+                    """INSERT OR REPLACE INTO data_cache
+                       (cache_key, data_type, result, created_at, access_count)
+                       VALUES (?, ?, ?, ?, 1)""",
+                    (key, feature, json.dumps(data, ensure_ascii=False), time.time()),
+                )
+                self._sqlite.commit()
+            except Exception as exc:
+                logger.warning("SQLite cache write failed: %s", exc)
 
     # ── High-level fetch (replaces cached_fetch_raw) ──────────────────────
 
