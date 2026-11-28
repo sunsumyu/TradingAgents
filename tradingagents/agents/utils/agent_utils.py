@@ -6,8 +6,6 @@ from typing import Any
 import yfinance as yf
 from langchain_core.messages import HumanMessage, RemoveMessage
 
-logger = logging.getLogger(__name__)
-
 # Import tools from separate utility files
 from tradingagents.agents.utils.core_stock_tools import get_stock_data
 from tradingagents.agents.utils.fundamental_data_tools import (
@@ -36,6 +34,8 @@ from tradingagents.agents.utils.signal_data_tools import (
     get_profit_forecast,
 )
 from tradingagents.agents.utils.technical_indicators_tools import get_indicators
+
+logger = logging.getLogger(__name__)
 
 # Public surface: the data tools are imported here so agents and the graph
 # import them from one place, plus the instrument/language helpers defined below.

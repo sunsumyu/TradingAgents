@@ -12,6 +12,7 @@
  */
 
 import type { WatchlistGroup, WatchlistItem } from "./types";
+import { BACKEND_URL as BASE_URL } from "../../lib/backendUrl";
 
 export const WATCHLIST_GROUPS_KEY = "tradingagents_watchlist_groups";
 export const DEFAULT_GROUP_NAME = "自选股";
@@ -187,8 +188,6 @@ function loadLegacyWatchlist(): WatchlistItem[] {
 }
 
 // ── Server sync ──────────────────────────────────────────────────────────────
-
-const BASE_URL = "http://127.0.0.1:8420";
 
 /**
  * Load watchlist state from the server, merging with local state.

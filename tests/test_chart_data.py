@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
-import pytest
-
 from tradingagents_api.chart_data import (
     _is_astock_ticker,
     _parse_fund_flow_text,
@@ -19,14 +17,9 @@ from tradingagents_api.schemas import (
     BollingerData,
     ChartData,
     DashboardData,
-    DimensionScore,
-    FundFlowData,
     KlineData,
-    MacdData,
     ReportResponse,
-    RsiData,
 )
-
 
 # ---------------------------------------------------------------------------
 # parse_ohlcv_csv

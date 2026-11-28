@@ -34,6 +34,23 @@ def _truncation_field(metadata: dict):
     return None
 
 
+def resolve_model_name(llm, default: str = "") -> str:
+    """Best-effort model identifier for a langchain chat model instance.
+
+    Different langchain integrations expose the model id under different
+    attributes: ``ChatAnthropic`` uses ``model``, ``ChatBedrockConverse``
+    uses ``model_id``, while some Azure-style classes still carry a legacy
+    ``model_name``.  Reading a fixed attribute therefore breaks whichever
+    class does not define it, so probe the known names and fall back to
+    ``default`` rather than raising.
+    """
+    for attr in ("model_name", "model", "model_id"):
+        value = getattr(llm, attr, None)
+        if isinstance(value, str) and value:
+            return value
+    return default
+
+
 def warn_if_truncated(response, model: str):
     """Log a warning when the response was truncated by output token limits.
 
@@ -41,8 +58,9 @@ def warn_if_truncated(response, model: str):
     checks all known patterns.  Only logs — never raises.
     """
     metadata = getattr(response, "response_metadata", {}) or {}
-    field, value = _truncation_field(metadata)
-    if field:
+    hit = _truncation_field(metadata)
+    if hit:
+        field, value = hit
         logger.warning(
             "LLM response truncated by output token limit "
             "(%s=%s, model=%s). Increase max_tokens or shorten the prompt.",

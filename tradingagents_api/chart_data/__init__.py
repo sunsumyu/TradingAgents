@@ -27,6 +27,17 @@ from ..schemas import (
     RsiData,
 )
 from .computors import compute_ema, compute_kdj, compute_ma
+
+# Re-export fetcher symbols (prefixed with _ so tests can patch them)
+from .fetchers import (
+    MINUTE_BAR_LIMIT,
+    MINUTE_TDX_FREQUENCY,
+    fetch_indicator as _fetch_indicator,
+    fetch_minute_astock,
+    fetch_minute_global,
+    fetch_ohlcv as _fetch_ohlcv,
+    is_minute_interval as _is_minute_interval,
+)
 from .parsers import (
     compute_dimension_scores,
     extract_confidence,
@@ -36,17 +47,6 @@ from .parsers import (
     parse_indicator_text,
     parse_northbound_text,
     parse_ohlcv_csv,
-)
-
-# Re-export fetcher symbols (prefixed with _ so tests can patch them)
-from .fetchers import (
-    fetch_indicator as _fetch_indicator,
-    fetch_ohlcv as _fetch_ohlcv,
-    fetch_minute_astock,
-    fetch_minute_global,
-    is_minute_interval as _is_minute_interval,
-    MINUTE_BAR_LIMIT,
-    MINUTE_TDX_FREQUENCY,
 )
 
 logger = logging.getLogger(__name__)
@@ -255,9 +255,9 @@ def build_chart_data(
     # --- MACD data ---
     if len(macd_texts) == 3:
         parsed = parse_indicator_bundle(macd_texts)
-        macd_map = dict(zip(parsed["macd"]["dates"], parsed["macd"]["values"]))
-        signal_map = dict(zip(parsed["macds"]["dates"], parsed["macds"]["values"]))
-        hist_map = dict(zip(parsed["macdh"]["dates"], parsed["macdh"]["values"]))
+        macd_map = dict(zip(parsed["macd"]["dates"], parsed["macd"]["values"], strict=False))
+        signal_map = dict(zip(parsed["macds"]["dates"], parsed["macds"]["values"], strict=False))
+        hist_map = dict(zip(parsed["macdh"]["dates"], parsed["macdh"]["values"], strict=False))
         common_dates = [
             d for d in macd_map if d in signal_map and d in hist_map
         ]
@@ -274,17 +274,17 @@ def build_chart_data(
     if rsi_text:
         parsed = parse_indicator_text(rsi_text)
         if parsed["values"]:
-            paired = sorted(zip(parsed["dates"], parsed["values"]))
+            paired = sorted(zip(parsed["dates"], parsed["values"], strict=False))
             rsi = RsiData(dates=[d for d, _ in paired], values=[v for _, v in paired])
 
     # --- Bollinger Bands data ---
     bollinger = None
     if len(boll_texts) == 3 and kline:
         parsed = parse_indicator_bundle(boll_texts)
-        boll_map = dict(zip(parsed["boll"]["dates"], parsed["boll"]["values"]))
-        ub_map = dict(zip(parsed["boll_ub"]["dates"], parsed["boll_ub"]["values"]))
-        lb_map = dict(zip(parsed["boll_lb"]["dates"], parsed["boll_lb"]["values"]))
-        kline_close_map = {d: o[1] for d, o in zip(kline.dates, kline.ohlc)}
+        boll_map = dict(zip(parsed["boll"]["dates"], parsed["boll"]["values"], strict=False))
+        ub_map = dict(zip(parsed["boll_ub"]["dates"], parsed["boll_ub"]["values"], strict=False))
+        lb_map = dict(zip(parsed["boll_lb"]["dates"], parsed["boll_lb"]["values"], strict=False))
+        kline_close_map = {d: o[1] for d, o in zip(kline.dates, kline.ohlc, strict=False)}
         common_dates = [
             d for d in boll_map if d in ub_map and d in lb_map and d in kline_close_map
         ]
@@ -303,18 +303,19 @@ def build_chart_data(
     # --- Fund Flow data (A-share only, with cache) ---
     fund_flow = None
     if _is_astock_ticker(ticker):
-        from tradingagents.data_cache import cached_fetch_raw
+        from tradingagents.cache import get_cache
 
-        with cached_fetch_raw(ticker, "fund_flow", ticker=ticker, date=date) as ctx:
-            if ctx.hit:
-                fund_flow = FundFlowData(**ctx.value)
+        mgr = get_cache(ticker)
+        with mgr.fetch("fund_flow", date, source_fn=lambda: None) as (cached, hit):
+            if hit:
+                fund_flow = FundFlowData(**cached) if cached else None
             else:
                 from .fetchers import fetch_fund_flow_data
 
                 ff_data = fetch_fund_flow_data(ticker, date)
                 if ff_data:
                     fund_flow = FundFlowData(**ff_data)
-                    ctx.store(fund_flow.model_dump())
+                    mgr.set("fund_flow", date, fund_flow.model_dump())
 
     # --- Assemble final ChartData ---
     chart_data = ChartData(

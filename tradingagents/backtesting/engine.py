@@ -27,11 +27,11 @@ def _get_aq():
         try:
             import akquant as aq
             _aq = aq
-        except ImportError:
+        except ImportError as exc:
             raise ImportError(
                 "akquant is not installed. Install with: "
                 "pip install akquant  or  pip install 'tradingagents[backtest]'"
-            )
+            ) from exc
     return _aq
 
 
@@ -138,7 +138,7 @@ class BacktestEngine:
         from tradingagents.dataflows.akshare_vendor import _normalize_code
 
         code = _normalize_code(ticker)
-        ak = _get_aq()
+        _get_aq()
         # akquant examples use akshare for data acquisition
         try:
             import akshare as akshare_lib
@@ -148,10 +148,10 @@ class BacktestEngine:
                 end_date=end_date.replace("-", ""),
                 adjust="qfq",
             )
-        except ImportError:
+        except ImportError as exc:
             raise ImportError(
                 "akshare is required for data fetching. Install with: pip install akshare"
-            )
+            ) from exc
 
         if df is None or df.empty:
             raise ValueError(f"No data available for {ticker} ({start_date} ~ {end_date})")
@@ -375,18 +375,17 @@ class BacktestEngine:
             except Exception:
                 logger.debug("trades_df extraction failed", exc_info=True)
 
-        if trade_metrics is not None:
-            # Fill trade stats from Rust TradePnL when trades_df was unusable
-            if bt_result.total_trades == 0:
-                closed = self._to_float(getattr(trade_metrics, "total_closed_trades", None))
-                if closed is not None and closed > 0:
-                    bt_result.total_trades = int(closed)
-                    won = self._to_float(getattr(trade_metrics, "won_count", None))
-                    lost = self._to_float(getattr(trade_metrics, "lost_count", None))
-                    if won is not None:
-                        bt_result.profit_trades = int(won)
-                    if lost is not None:
-                        bt_result.loss_trades = int(lost)
+        # Fill trade stats from Rust TradePnL when trades_df was unusable
+        if trade_metrics is not None and bt_result.total_trades == 0:
+            closed = self._to_float(getattr(trade_metrics, "total_closed_trades", None))
+            if closed is not None and closed > 0:
+                bt_result.total_trades = int(closed)
+                won = self._to_float(getattr(trade_metrics, "won_count", None))
+                lost = self._to_float(getattr(trade_metrics, "lost_count", None))
+                if won is not None:
+                    bt_result.profit_trades = int(won)
+                if lost is not None:
+                    bt_result.loss_trades = int(lost)
 
         # win_rate: prefer per-trade fraction computed from trades_df; fall
         # back to the percent-form win_rate (metrics or trade_metrics)

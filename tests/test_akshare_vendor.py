@@ -18,12 +18,11 @@ import tradingagents.dataflows.config as config_module
 import tradingagents.default_config as default_config
 from tradingagents.dataflows import interface
 from tradingagents.dataflows.akshare_vendor import (
+    _df_to_csv,
     _get_ak,
     _normalize_code,
-    _df_to_csv,
 )
 from tradingagents.dataflows.errors import VendorNotConfiguredError
-
 
 # ---------------------------------------------------------------------------
 # Registration tests

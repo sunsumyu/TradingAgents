@@ -7,7 +7,6 @@ with watermark.  Requires matplotlib: ``pip install "tradingagents[export]"``.
 from __future__ import annotations
 
 import logging
-from io import BytesIO
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
@@ -61,7 +60,7 @@ async def export_chart(request: ChartExportRequest):
         raise HTTPException(
             status_code=503,
             detail=f"Chart export not available: {e}. Install with: {INSTALL_HINT}",
-        )
+        ) from e
 
     # 2. Fetch chart data
     try:
@@ -70,7 +69,7 @@ async def export_chart(request: ChartExportRequest):
         raise HTTPException(
             status_code=503,
             detail=f"Chart data module not available: {e}",
-        )
+        ) from e
 
     chart = build_chart_data(
         {}, request.ticker, request.date,
@@ -115,15 +114,15 @@ async def export_chart(request: ChartExportRequest):
         raise HTTPException(
             status_code=503,
             detail=f"Chart export not available: {e}. Install with: {INSTALL_HINT}",
-        )
+        ) from e
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         logger.error("Chart export failed for %s: %s", request.ticker, e, exc_info=True)
         raise HTTPException(
             status_code=500,
             detail=f"Chart render failed: {e}",
-        )
+        ) from e
 
     if not png_bytes:
         raise HTTPException(

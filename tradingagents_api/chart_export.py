@@ -25,11 +25,11 @@ def _get_mpl():
         try:
             import matplotlib as mpl
             _mpl = mpl
-        except ImportError:
+        except ImportError as exc:
             raise ImportError(
                 "matplotlib is not installed. Install with: "
                 "pip install 'tradingagents[export]'"
-            )
+            ) from exc
     return _mpl
 
 
@@ -98,10 +98,10 @@ def render_chart_png(
     mpl = _get_mpl()
     # Use non-interactive backend for server-side rendering
     mpl.use("Agg")
-    import matplotlib.pyplot as plt
-    import matplotlib.dates as mdates
-    from matplotlib.patches import FancyBboxPatch
     from datetime import datetime
+
+    import matplotlib.dates as mdates
+    import matplotlib.pyplot as plt
 
     # ── Validate input ────────────────────────────────────────────────────
     dates_raw = kline_data.get("dates", [])
@@ -153,17 +153,17 @@ def render_chart_png(
     bar_width = max(0.4, min(0.8, 20 / n))
 
     for i in range(n):
-        o, c, l, h = opens[i], closes[i], lows[i], highs[i]
+        o, c, lo, h = opens[i], closes[i], lows[i], highs[i]
         color = COLOR_UP if c >= o else COLOR_DOWN
         # Body
-        body_height = abs(c - o) or (h - l) * 0.01  # avoid zero-height
+        body_height = abs(c - o) or (h - lo) * 0.01  # avoid zero-height
         body_bottom = min(o, c)
         ax_price.bar(
             i, body_height, bottom=body_bottom, width=bar_width,
             color=color, edgecolor=color, linewidth=0.3,
         )
         # Wicks
-        ax_price.vlines(i, l, h, color=color, linewidth=0.6)
+        ax_price.vlines(i, lo, h, color=color, linewidth=0.6)
 
     # ── MA overlays ───────────────────────────────────────────────────────
     overlays = overlays or []

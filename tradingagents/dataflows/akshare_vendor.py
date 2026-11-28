@@ -13,7 +13,6 @@ router can dispatch to them without any changes.
 from __future__ import annotations
 
 import logging
-from typing import Annotated
 
 import pandas as pd
 
@@ -35,10 +34,10 @@ def _get_ak():
         try:
             import akshare as ak
             _ak = ak
-        except ImportError:
+        except ImportError as exc:
             raise VendorNotConfiguredError(
                 "akshare is not installed. Install with: pip install akshare"
-            )
+            ) from exc
     return _ak
 
 
@@ -122,6 +121,7 @@ def get_indicators(
     compute using stockstats (same approach as eastmoney.get_indicators).
     """
     from datetime import datetime, timedelta
+
     from .stockstats_utils import get_stock_stats_indicators_window
 
     code = _normalize_code(ticker)

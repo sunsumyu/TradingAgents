@@ -3,15 +3,11 @@
 Tests CRUD operations, P&L calculation, and edge cases.
 """
 
-import json
-import tempfile
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from tradingagents_api.portfolio import (
-    PortfolioSnapshot,
     execute_trade,
     get_nav_history,
     get_portfolio,
@@ -137,7 +133,10 @@ class TestReset:
         assert p.positions == []
         assert p.cash == 500_000.0
         assert get_trade_history() == []
-        assert get_nav_history() == []
+        # get_nav_history always seeds the initial-cash point ("起始") so the
+        # NAV chart renders even with no trades — after a reset that is the
+        # only entry, reflecting the new initial cash.
+        assert get_nav_history() == [{"date": "起始", "nav": 500_000.0}]
 
 
 class TestInvalidInput:

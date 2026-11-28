@@ -11,6 +11,7 @@ import type { KlineData } from "../../lib/types";
 import type { CrosshairInfo, DrawingTool } from "./types";
 import { COLORS } from "./chart-theme";
 import DrawingOverlay from "./DrawingOverlay";
+import { computeBbi, computeSar, computeBoll, type IndicatorParams } from "../../lib/chart-utils";
 
 // ── Props ───────────────────────────────────────────────────────────────────
 
@@ -21,6 +22,8 @@ interface Props {
   onCrosshairMove?: (info: CrosshairInfo | null) => void;
   /** MA series recomputed with adjustable params, keyed by overlay key (ma5/...). */
   maSeries?: Record<string, (number | null)[]>;
+  /** Phase 17.52: 可调指标参数（BOLL overlay 周期/标准差倍数）。 */
+  params?: IndicatorParams;
 }
 
 // ── Component ───────────────────────────────────────────────────────────────
@@ -31,6 +34,7 @@ export default function TradingViewChart({
   activeTool = "crosshair",
   onCrosshairMove,
   maSeries,
+  params,
 }: Props) {
   const chartRef = useRef<any>(null);
 
@@ -70,18 +74,103 @@ export default function TradingViewChart({
       ema12: { data: data.ema12 ?? [], color: COLORS.ema12 },
       ema26: { data: data.ema26 ?? [], color: COLORS.ema26 },
     };
+    // Phase 17.49/17.51: 客户端自算 overlay（BBI/SAR/BOLL），仅在被选中时计算。
+    // Phase 17.66 修复：IndicatorBar 回调对 key 做 toLowerCase（MA 体系小写存储），
+    // 导致 BBI/SAR/BOLL 按钮存入小写而 overlayMap/判断用大写 → 按钮亮但曲线不渲染。
+    // 此处对 activeOverlays 做大小写规范化（新 overlay 恒大写键）。
+    const activeKeys = (activeOverlays ?? []).map((k) =>
+      k.toUpperCase() === "BBI" || k.toUpperCase() === "SAR" || k.toUpperCase() === "BOLL"
+        ? k.toUpperCase()
+        : k,
+    );
+    if (activeKeys.includes("BBI")) {
+      overlayMap.BBI = { data: computeBbi(data), color: "#FF7043" };
+    }
+    const boll = activeKeys.includes("BOLL")
+      ? computeBoll(data, params?.boll.period ?? 20, params?.boll.std_dev ?? 2)
+      : null;
+    if (activeKeys.includes("SAR")) {
+      const sarParams = params?.sar;
+      overlayMap.SAR = {
+        data: computeSar(
+          data,
+          (sarParams?.af_start ?? 2) / 100,
+          (sarParams?.af_step ?? 2) / 100,
+          (sarParams?.af_max ?? 20) / 100,
+        ).sar,
+        color: "#EEEEEE",
+      };
+    }
 
-    const overlaySeries = activeOverlays
+    // Phase 17.50: SAR 翻转点着色——scatter 红升绿降（通达信标准视觉），
+    // 上升期红点在 K 线下方、下降期绿点在上方（SAR 值本身即随趋势切换位置）。
+    const sarTrend = activeKeys.includes("SAR") ? computeSar(data).trend : null;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SAR scatter 与 line 两个分支形状不同，ECharts option 均接受
+    type OverlaySeries = any;
+    const overlaySeries = activeKeys
       .filter((k) => overlayMap[k]?.data?.length)
-      .map((k) => ({
-        name: k.toUpperCase(),
-        type: "line" as const,
-        data: overlayMap[k].data.map((v) => (v != null ? +v.toFixed(2) : null)),
-        lineStyle: { width: 1, color: overlayMap[k].color },
-        symbol: "none",
-        itemStyle: { color: overlayMap[k].color },
-        z: 5,
-      }));
+      .flatMap((k): OverlaySeries[] => {
+        if (k === "SAR" && sarTrend) {
+          const toPoint = (v: number | null, t: 1 | -1) => ({
+            value: v != null ? +v.toFixed(2) : null,
+            itemStyle: { color: t === 1 ? COLORS.up : COLORS.down },
+          });
+          const upData = overlayMap[k].data.map((v, i) =>
+            v != null && sarTrend[i] === 1 ? toPoint(v, 1) : null,
+          );
+          const dnData = overlayMap[k].data.map((v, i) =>
+            v != null && sarTrend[i] === -1 ? toPoint(v, -1) : null,
+          );
+          return [
+            {
+              name: "SAR",
+              type: "scatter" as const,
+              data: upData,
+              symbol: "circle" as const,
+              symbolSize: 4,
+              itemStyle: { color: COLORS.up },
+              z: 5,
+            },
+            {
+              name: "SAR",
+              type: "scatter" as const,
+              data: dnData,
+              symbol: "circle" as const,
+              symbolSize: 4,
+              itemStyle: { color: COLORS.down },
+              z: 5,
+            },
+          ];
+        }
+        if (k === "BOLL" && boll) {
+          // 上下轨青色实线 + 中轨虚线（通达信风格三线通道）
+          const line = (name: string, data: (number | null)[], color: string, dashed = false) => ({
+            name,
+            type: "line" as const,
+            data: data.map((v) => (v != null ? +v.toFixed(2) : null)),
+            lineStyle: { width: 1, color, type: dashed ? ("dashed" as const) : ("solid" as const) },
+            symbol: "none",
+            itemStyle: { color },
+            z: 5,
+          });
+          return [
+            line("BOLL-UP", boll.upper, "#4DD0E1"),
+            line("BOLL-MID", boll.mid, "#FFB74D", true),
+            line("BOLL-LOW", boll.lower, "#4DD0E1"),
+          ];
+        }
+        return [
+          {
+            name: k.toUpperCase(),
+            type: "line" as const,
+            data: overlayMap[k].data.map((v) => (v != null ? +v.toFixed(2) : null)),
+            lineStyle: { width: 1, color: overlayMap[k].color },
+            symbol: "none",
+            itemStyle: { color: overlayMap[k].color },
+            z: 5,
+          },
+        ];
+      });
 
     // Latest price line
     const lastClose = ohlc[ohlc.length - 1][1];
@@ -92,8 +181,8 @@ export default function TradingViewChart({
       animation: false,
       backgroundColor: "#131722",
       grid: [
-        { left: 60, right: 60, top: 10, bottom: "25%" },      // candle
-        { left: 60, right: 60, top: "78%", bottom: 10 },       // volume
+        { left: 60, right: 60, top: 10, bottom: "35%" },      // candle (top 65%)
+        { left: 60, right: 60, height: "15%", bottom: 40 },   // volume
       ],
       xAxis: [
         {
@@ -119,7 +208,7 @@ export default function TradingViewChart({
           data: dates,
           gridIndex: 1,
           axisLine: { lineStyle: { color: "#2B2B43" } },
-          axisLabel: { color: "#787B86", fontSize: 10 },
+          axisLabel: { show: false },  // 隐藏，避免与 grid[0] 的 xAxis 重叠
           axisTick: { show: false },
           splitLine: { show: false },
         },
@@ -321,6 +410,7 @@ export default function TradingViewChart({
         option={option}
         style={{ height: "100%", width: "100%" }}
         notMerge
+        autoResize
         onEvents={handleChartEvents}
       />
       <DrawingOverlay activeTool={activeTool} resetKey={data?.dates[0]} />

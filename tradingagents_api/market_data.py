@@ -9,12 +9,8 @@ from typing import Any
 from .chart_data import build_chart_data
 from .schemas import (
     FundamentalsData,
-    FundFlowData,
-    KlineData,
-    MacdData,
     MarketDataResponse,
     NewsItem,
-    RsiData,
 )
 
 logger = logging.getLogger(__name__)
@@ -88,8 +84,9 @@ def _fetch_fundamentals(ticker: str, date: str) -> FundamentalsData | None:
 def _fetch_news(ticker: str, date: str) -> list[NewsItem]:
     """Fetch recent news articles via vendor routing."""
     try:
-        from datetime import datetime, timedelta
         import re
+        from datetime import datetime, timedelta
+
         from tradingagents.dataflows.interface import route_to_vendor
 
         start_dt = datetime.strptime(date, "%Y-%m-%d") - timedelta(days=7)
@@ -99,7 +96,7 @@ def _fetch_news(ticker: str, date: str) -> list[NewsItem]:
         text = None
         try:
             from tradingagents.dataflows.a_stock import get_news as astock_news
-            raw = astock_news(ticker, date)
+            raw = astock_news(ticker, start_date, date)
             if isinstance(raw, list):
                 # A-stock vendor returns list of dicts with title/summary/link
                 items = []

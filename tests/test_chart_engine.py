@@ -17,6 +17,7 @@ import pandas as pd
 import pytest
 
 from tradingagents.chart_engine import (
+    TIMEFRAME_REGISTRY,
     ChartEngine,
     ChartState,
     Drawing,
@@ -25,14 +26,9 @@ from tradingagents.chart_engine import (
     IndicatorDef,
     IndicatorResult,
     LineStyle,
-    OHLCVBar,
-    Quote,
-    Signal,
     SignalType,
     Timeframe,
-    TIMEFRAME_REGISTRY,
 )
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Fixtures
@@ -204,12 +200,12 @@ class TestIndicatorComputation:
         assert "mid" in result.data
         assert "lower" in result.data
         # Upper > mid > lower (on average)
-        valid = [(u, m, l) for u, m, l in zip(
-            result.data["upper"], result.data["mid"], result.data["lower"]
-        ) if all(v is not None for v in (u, m, l))]
+        valid = [(u, m, lo) for u, m, lo in zip(
+            result.data["upper"], result.data["mid"], result.data["lower"], strict=False
+        ) if all(v is not None for v in (u, m, lo))]
         if valid:
-            u, m, l = valid[-1]
-            assert u >= m >= l
+            u, m, lo = valid[-1]
+            assert u >= m >= lo
 
     def test_sar_produces_output(self, engine, sample_ohlcv):
         result = engine.compute_indicator(sample_ohlcv, "SAR")
@@ -639,3 +635,88 @@ class TestChartEngine:
         # Each snapshot should have data up to its bar_index
         for snap in snapshots:
             assert len(snap.data) == snap.bar_index + 1
+
+
+class TestNewIndicators:
+    """Phase 17.03 — BBI / DKX / PSY / TD9 (神奇九转) 数学正确性。"""
+
+    def _flat_df(self, closes, base=100.0):
+        import pandas as pd
+        n = len(closes)
+        return pd.DataFrame({
+            "open": [base] * n,
+            "high": [base] * n,
+            "low": [base] * n,
+            "close": list(closes),
+            "volume": [1e6] * n,
+        })
+
+    def test_bbi_constant_close(self, ):
+        from tradingagents.chart_engine.indicators import IndicatorComputer
+        comp = IndicatorComputer()
+        df = self._flat_df([100.0] * 40)
+        r = comp.compute(df, "BBI")
+        # 常数收盘 → 各期均线均为 100 → BBI = 100（24 期后无 NaN）
+        assert r.data["bbi"][30] == 100.0
+        assert r.data["bbi"][-1] == 100.0
+
+    def test_dkx_constant_ohlc(self):
+        from tradingagents.chart_engine.indicators import IndicatorComputer
+        comp = IndicatorComputer()
+        df = self._flat_df([100.0] * 40)
+        r = comp.compute(df, "DKX")
+        # 常数 OHLC → MID=100 → 加权平均=100
+        assert r.data["dkx"][-1] == 100.0
+
+    def test_psy_alternating(self):
+        from tradingagents.chart_engine.indicators import IndicatorComputer
+        comp = IndicatorComputer()
+        closes = [1.0, 2.0] * 10  # 交替涨跌
+        df = self._flat_df(closes)
+        r = comp.compute(df, "PSY")
+        # 最近 12 日恰 6 涨 → PSY = 50
+        assert r.data["psy"][-1] == 50.0
+
+    def test_td9_nine_down_then_reset(self):
+        from tradingagents.chart_engine.indicators import IndicatorComputer
+        comp = IndicatorComputer()
+        # 单调下行 20 根：close[i] = 100 - i，自 i=4 起每根都低于 4 日前
+        closes = [100.0 - i for i in range(20)]
+        df = self._flat_df(closes)
+        r = comp.compute(df, "TD9")
+        buy = r.data["td_buy"]
+        # i=4..12 计数 1..9，i=12 处完成低九并重新计数 → i=13 回到 1
+        assert buy[4] == 1.0
+        assert buy[12] == 9.0
+        assert buy[13] == 1.0
+        # 单调下行不产生卖出结构
+        assert all(v is None for v in r.data["td_sell"])
+        # 信号：恰一次低九 BUY
+        assert [(s.type.value, s.reason) for s in r.signals] == [
+            ("buy", "神奇九转：买入结构 9 完成（低九）")
+        ]
+
+    def test_td9_resets_on_break(self):
+        from tradingagents.chart_engine.indicators import IndicatorComputer
+        comp = IndicatorComputer()
+        # 手工可算序列：5 根下行（计数 1..5）→ 反弹破坏买入结构并开启卖出结构
+        # indexes:      0     1     2     3     4     5     6     7     8     9     10    11
+        closes = [100.0, 99.0, 98.0, 97.0, 96.0, 95.0, 94.0, 93.0, 92.0, 100.0, 95.0, 94.0]
+        df = self._flat_df(closes)
+        r = comp.compute(df, "TD9")
+        buy, sell = r.data["td_buy"], r.data["td_sell"]
+        # i=4..8: c[i] < c[i-4] 连续成立 → 计数 1..5
+        assert [buy[i] for i in range(4, 9)] == [1.0, 2.0, 3.0, 4.0, 5.0]
+        # i=9: c[9]=100 > c[5]=95 → 买入结构破坏（buy=None），卖出结构开启（sell=1）
+        assert buy[9] is None
+        assert sell[9] == 1.0
+        # i=10: c[10]=95 > c[6]=94 → sell=2；i=11: c[11]=94 > c[7]=93 → sell=3
+        assert sell[10] == 2.0
+        assert sell[11] == 3.0
+        assert buy[10] is None and buy[11] is None
+
+    def test_library_now_29(self):
+        from tradingagents.chart_engine.indicators import INDICATOR_LIBRARY
+        assert len(INDICATOR_LIBRARY) == 29
+        for key in ("BBI", "DKX", "PSY", "TD9"):
+            assert key in INDICATOR_LIBRARY

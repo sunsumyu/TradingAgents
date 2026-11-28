@@ -16,7 +16,18 @@ import {
   type IndicatorParams,
 } from "../../lib/chart-utils";
 
-export type ParamTarget = "MA" | "MACD" | "RSI";
+export type ParamTarget =
+  | "MA"
+  | "MACD"
+  | "RSI"
+  | "EXPMA"
+  | "XSChannel"
+  | "BIAS"
+  | "VR"
+  | "MTM"
+  | "TRIX"
+  | "BOLL"
+  | "SAR";
 
 interface FieldDef {
   key: string;
@@ -35,6 +46,14 @@ const TITLES: Record<ParamTarget, string> = {
   MA: "移动平均线 MA 设置",
   MACD: "MACD 设置",
   RSI: "RSI 设置",
+  EXPMA: "EXPMA 设置",
+  XSChannel: "薛斯通道设置",
+  BIAS: "BIAS 设置",
+  VR: "VR 设置",
+  MTM: "MTM 设置",
+  TRIX: "TRIX 设置",
+  BOLL: "BOLL 设置",
+  SAR: "SAR 设置",
 };
 
 function fieldsFor(target: ParamTarget, params: IndicatorParams): FieldDef[] {
@@ -51,6 +70,45 @@ function fieldsFor(target: ParamTarget, params: IndicatorParams): FieldDef[] {
       { key: "fast", label: "快线 EMA 周期", value: params.macd.fast },
       { key: "slow", label: "慢线 EMA 周期", value: params.macd.slow },
       { key: "signal", label: "信号线 EMA 周期", value: params.macd.signal },
+    ];
+  }
+  if (target === "EXPMA") {
+    return [
+      { key: "short", label: "短期 EXPMA", value: params.expma.short },
+      { key: "long", label: "长期 EXPMA", value: params.expma.long },
+    ];
+  }
+  if (target === "XSChannel") {
+    return [
+      { key: "longPeriod", label: "长周期 L", value: params.xsChannel.longPeriod },
+      { key: "shortPeriod", label: "短周期 S", value: params.xsChannel.shortPeriod },
+      { key: "k", label: "系数 K", value: params.xsChannel.k },
+    ];
+  }
+  if (target === "BIAS") {
+    return [{ key: "period", label: "SMA 周期", value: params.bias.period }];
+  }
+  if (target === "VR") {
+    return [{ key: "period", label: "窗口周期", value: params.vr.period }];
+  }
+  if (target === "MTM") {
+    return [{ key: "period", label: "回看周期", value: params.mtm.period }];
+  }
+  if (target === "TRIX") {
+    return [{ key: "period", label: "三重 EMA 周期", value: params.trix.period }];
+  }
+  if (target === "BOLL") {
+    return [
+      { key: "period", label: "SMA 周期", value: params.boll.period },
+      { key: "std_dev", label: "标准差倍数", value: params.boll.std_dev },
+    ];
+  }
+  if (target === "SAR") {
+    // AF ×100 整数存储（2 = 0.02）
+    return [
+      { key: "af_start", label: "AF 起步(×0.01)", value: params.sar.af_start },
+      { key: "af_step", label: "AF 步进(×0.01)", value: params.sar.af_step },
+      { key: "af_max", label: "AF 上限(×0.01)", value: params.sar.af_max },
     ];
   }
   return [{ key: "rsiPeriod", label: "RSI 周期", value: params.rsiPeriod }];
@@ -99,11 +157,27 @@ export default function IndicatorParamDialog({ target, params, onApply, onClose 
       ma: { ...params.ma },
       macd: { ...params.macd },
       rsiPeriod: params.rsiPeriod,
+      expma: { ...params.expma },
+      xsChannel: { ...params.xsChannel },
+      bias: { ...params.bias },
+      vr: { ...params.vr },
+      mtm: { ...params.mtm },
+      trix: { ...params.trix },
+      boll: { ...params.boll },
+      sar: { ...params.sar },
     };
     for (const f of validated) {
       if (!f.valid) continue;
       if (target === "MA") (next.ma as unknown as Record<string, number>)[f.key] = f.value;
       else if (target === "MACD") (next.macd as unknown as Record<string, number>)[f.key] = f.value;
+      else if (target === "EXPMA") (next.expma as unknown as Record<string, number>)[f.key] = f.value;
+      else if (target === "XSChannel") (next.xsChannel as unknown as Record<string, number>)[f.key] = f.value;
+      else if (target === "BIAS") (next.bias as unknown as Record<string, number>)[f.key] = f.value;
+      else if (target === "VR") (next.vr as unknown as Record<string, number>)[f.key] = f.value;
+      else if (target === "MTM") (next.mtm as unknown as Record<string, number>)[f.key] = f.value;
+      else if (target === "TRIX") (next.trix as unknown as Record<string, number>)[f.key] = f.value;
+      else if (target === "BOLL") (next.boll as unknown as Record<string, number>)[f.key] = f.value;
+      else if (target === "SAR") (next.sar as unknown as Record<string, number>)[f.key] = f.value;
       else if (f.key === "rsiPeriod") next.rsiPeriod = f.value;
     }
     return next;
@@ -114,6 +188,14 @@ export default function IndicatorParamDialog({ target, params, onApply, onClose 
       ma: { ...DEFAULT_INDICATOR_PARAMS.ma },
       macd: { ...DEFAULT_INDICATOR_PARAMS.macd },
       rsiPeriod: DEFAULT_INDICATOR_PARAMS.rsiPeriod,
+      expma: { ...DEFAULT_INDICATOR_PARAMS.expma },
+      xsChannel: { ...DEFAULT_INDICATOR_PARAMS.xsChannel },
+      bias: { ...DEFAULT_INDICATOR_PARAMS.bias },
+      vr: { ...DEFAULT_INDICATOR_PARAMS.vr },
+      mtm: { ...DEFAULT_INDICATOR_PARAMS.mtm },
+      trix: { ...DEFAULT_INDICATOR_PARAMS.trix },
+      boll: { ...DEFAULT_INDICATOR_PARAMS.boll },
+      sar: { ...DEFAULT_INDICATOR_PARAMS.sar },
     });
     onClose();
   };

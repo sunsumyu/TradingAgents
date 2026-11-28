@@ -2,19 +2,16 @@
 
 from __future__ import annotations
 
-import numpy as np
 import pandas as pd
 import pytest
 
 from tradingagents.screener_engine import (
+    SCREEN_FIELDS,
     Filter,
     FilterOperator,
     ScreenerEngine,
     ScreenerResult,
-    ScreenerTemplate,
-    SCREEN_FIELDS,
 )
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Fixtures
@@ -210,6 +207,83 @@ class TestScreenerEngine:
     def test_screen_natural_roe(self, screener_engine, sample_stock_pool):
         screener_engine._stock_pool = sample_stock_pool
         results = screener_engine.screen_natural("ROE>20")
+        tickers = [r.ticker for r in results]
+        assert "600519" in tickers  # ROE=30
+
+
+    def test_parse_nl_chinese_compare_words(self):
+        """中文比较词归一（Phase 17.41，§13 #3 离线解析强化）。"""
+        from tradingagents.screener_engine.engine import parse_nl_query
+
+        criteria, _ = parse_nl_query("市盈率低于20")
+        assert [(f.field, f.operator) for f in criteria] == [("pe_ratio", FilterOperator.LT)]
+
+        criteria, _ = parse_nl_query("涨幅 5% 以上")
+        assert [(f.field, f.operator) for f in criteria] == [("change_pct", FilterOperator.GTE)]
+
+        criteria, _ = parse_nl_query("股息率至少4")
+        assert [(f.field, f.operator) for f in criteria] == [("dividend_yield", FilterOperator.GTE)]
+
+        criteria, _ = parse_nl_query("换手率超过8")
+        assert [(f.field, f.operator) for f in criteria] == [("turnover_rate", FilterOperator.GT)]
+
+    def test_parse_nl_interval_with_units(self):
+        """区间解析（a-b / a 到 b 之间，首数无单位继承次数单位）。"""
+        from tradingagents.screener_engine.engine import parse_nl_query
+
+        criteria, _ = parse_nl_query("市值 50-200亿")
+        assert len(criteria) == 1
+        f = criteria[0]
+        assert (f.field, f.operator) == ("market_cap", FilterOperator.BETWEEN)
+        assert f.value == pytest.approx(5_000_000_000)
+        assert f.value2 == pytest.approx(20_000_000_000)
+
+        criteria, _ = parse_nl_query("市值在50亿到200亿之间")
+        assert criteria[0].value == pytest.approx(5_000_000_000)
+        assert criteria[0].value2 == pytest.approx(20_000_000_000)
+
+    def test_parse_nl_cap_units(self):
+        """市值单位换算（大于100亿 → 1e10 元；千亿 → 1e11）。"""
+        from tradingagents.screener_engine.engine import parse_nl_query
+
+        criteria, _ = parse_nl_query("市值大于100亿")
+        assert criteria[0].value == pytest.approx(1e10)
+
+        criteria, _ = parse_nl_query("市值超过2千亿")
+        assert criteria[0].value == pytest.approx(2e11)
+
+    def test_parse_nl_new_fields(self):
+        """新增字段别名（换手率/量比/股价）。"""
+        from tradingagents.screener_engine.engine import parse_nl_query
+
+        criteria, _ = parse_nl_query("量比大于2")
+        assert [(f.field, f.operator.value) for f in criteria] == [("volume_ratio", ">")]
+
+        criteria, _ = parse_nl_query("股价低于10")
+        assert [(f.field, f.operator.value) for f in criteria] == [("price", "<")]
+
+    def test_parse_nl_compound_query(self):
+        """复合条件（涨幅超过5 市值大于100亿 → 两条 Filter）。"""
+        from tradingagents.screener_engine.engine import parse_nl_query
+
+        criteria, _ = parse_nl_query("涨幅超过5 市值大于100亿")
+        fields = {f.field: f for f in criteria}
+        assert fields["change_pct"].value == pytest.approx(5)
+        assert fields["market_cap"].value == pytest.approx(1e10)
+
+    def test_parse_nl_sort_intent(self):
+        """排序意图（按涨幅排序 / 市值最大 / PE 最低）。"""
+        from tradingagents.screener_engine.engine import parse_nl_query
+
+        assert parse_nl_query("按涨幅排序")[1] == ("change_pct", False)
+        assert parse_nl_query("市值最大")[1] == ("market_cap", False)
+        assert parse_nl_query("PE 最低")[1] == ("pe_ratio", True)
+        assert parse_nl_query("ROE>20")[1] is None  # 无排序意图
+
+    def test_screen_natural_chinese_query(self, screener_engine, sample_stock_pool):
+        """端到端：中文查询走 screen_natural（ROE大于20 ≡ ROE>20）。"""
+        screener_engine._stock_pool = sample_stock_pool
+        results = screener_engine.screen_natural("ROE大于20")
         tickers = [r.ticker for r in results]
         assert "600519" in tickers  # ROE=30
 

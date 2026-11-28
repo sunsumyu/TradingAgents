@@ -298,7 +298,9 @@ class OpenAIClient(BaseLLMClient):
                     "(LM Studio)."
                 )
             if base_url:
-                llm_kwargs["base_url"] = base_url
+                clean_url = re.sub(r"/(?:chat/)?completions/?$", "", base_url.strip(), flags=re.IGNORECASE)
+                clean_url = re.sub(r"/(?:v1/)?messages/?$", "", clean_url, flags=re.IGNORECASE).rstrip("/")
+                llm_kwargs["base_url"] = clean_url
 
             # API key: required unless key_optional; keyless local servers get a
             # placeholder. The env-var name is the single source in api_key_env.

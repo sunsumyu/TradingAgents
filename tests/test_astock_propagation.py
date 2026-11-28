@@ -1,14 +1,11 @@
 # tests/test_astock_propagation.py
 """Tests for market detection integration in graph propagation flow."""
 
-import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
-from tradingagents.agents.utils.agent_states import AgentState
 from tradingagents.default_config import DEFAULT_CONFIG
-from tradingagents.markets.detector import detect_market_type
 from tradingagents.graph.propagation import Propagator
-
+from tradingagents.markets.detector import detect_market_type
 
 # ── Market detection basics (delegates to Task 1 detector) ──────────────
 

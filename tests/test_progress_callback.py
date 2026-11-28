@@ -3,8 +3,6 @@
 import threading
 from unittest.mock import MagicMock
 
-import pytest
-
 
 class TestProgressCallbackHandler:
     """Unit tests for the callback handler itself."""

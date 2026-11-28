@@ -18,15 +18,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import type { RealtimePrice, PriceAlert } from "./types";
+import type { ServerAlert } from "./alert-sync";
 import { ALERTS_STORAGE_KEY } from "./types";
 import {
   addTombstone,
   buildSyncPayload,
+  checkServerAlerts,
+  describeServerAlert,
   fromServerAlerts,
+  fromServerCondition,
+  isServerOnlyCondition,
   loadTombstones,
   saveTombstones,
   syncAlerts,
 } from "./alert-sync";
+
+/** Min interval between backend checks for one ticker (throttle). */
+const SERVER_CHECK_INTERVAL_MS = 30_000;
 
 function loadAlerts(): PriceAlert[] {
   try {
@@ -61,6 +69,11 @@ export function usePriceAlerts(prices: Map<string, RealtimePrice>) {
   const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const skipSyncRef = useRef(false);
   const tombstonesRef = useRef(loadTombstones());
+  // Server check loop (Phase 17.02): throttled per ticker; the backend
+  // evaluates ALL armed alert kinds (volume/indicator/cross need nothing
+  // from the client - indicator readings are auto-computed server-side).
+  const serverCheckAtRef = useRef<Map<string, number>>(new Map());
+  const serverCheckBusyRef = useRef<Set<string>>(new Set());
 
   // Check notification permission once
   useEffect(() => {
@@ -120,6 +133,53 @@ export function usePriceAlerts(prices: Map<string, RealtimePrice>) {
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // ── Server check loop for server-only alert kinds ─────────────────────
+  // volume_above / indicator_* / cross_* never evaluate locally; the
+  // backend check is the only way they can fire. Price-class triggers
+  // returned by the server are ignored here (the local watcher owns them,
+  // avoiding double notifications inside the sync debounce window).
+  useEffect(() => {
+    if (prices.size === 0) return;
+    const armed = alerts.filter(
+      (a) => a.enabled && !a.triggered && isServerOnlyCondition(a.condition),
+    );
+    if (armed.length === 0) return;
+    const tickers = new Set(armed.map((a) => a.ticker));
+    const now = Date.now();
+
+    for (const ticker of tickers) {
+      const quote = prices.get(ticker);
+      if (!quote) continue;
+      const last = serverCheckAtRef.current.get(ticker) ?? 0;
+      if (now - last < SERVER_CHECK_INTERVAL_MS) continue;
+      if (serverCheckBusyRef.current.has(ticker)) continue;
+      serverCheckAtRef.current.set(ticker, now);
+      serverCheckBusyRef.current.add(ticker);
+      void (async () => {
+        let triggered: ServerAlert[] = [];
+        try {
+          const result = await checkServerAlerts(ticker, quote.price, quote.volume ?? 0);
+          triggered = (result?.triggered ?? []).filter((s) =>
+            isServerOnlyCondition(fromServerCondition(s.condition)),
+          );
+        } finally {
+          serverCheckBusyRef.current.delete(ticker);
+        }
+        if (triggered.length === 0) return;
+        const ids = new Set(triggered.map((s) => s.id));
+        for (const s of triggered) {
+          if (!notifGranted.current) continue;
+          const text = describeServerAlert(s);
+          sendNotification({ title: text.title, body: text.body });
+        }
+        for (const id of ids) firedRef.current.add(id);
+        setAlerts((prev) =>
+          prev.map((a) => (ids.has(a.id) ? touched({ ...a, triggered: true }) : a)),
+        );
+      })();
+    }
+  }, [prices, alerts]);
 
   // Check alerts against prices
   useEffect(() => {

@@ -1,4 +1,3 @@
-import pytest
 from tradingagents.markets.detector import detect_market_type, normalize_astock_ticker
 
 

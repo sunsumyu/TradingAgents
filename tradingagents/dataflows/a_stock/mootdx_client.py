@@ -69,7 +69,7 @@ def _reachable_tdx_servers(servers, timeout: float = 1.0, max_probe: int = 15):
     to_probe = servers[:max_probe]
     with ThreadPoolExecutor(max_workers=min(16, len(to_probe))) as pool:
         flags = list(pool.map(lambda s: _probe_tdx(s[0], s[1], timeout), to_probe))
-    return [srv for srv, ok in zip(to_probe, flags) if ok]
+    return [srv for srv, ok in zip(to_probe, flags, strict=False) if ok]
 
 
 def _tdx_client_works(client) -> bool:
@@ -174,16 +174,15 @@ def _get_mootdx_client():
     _mootdx_unavailable_until = time.time() + _MOOTDX_RETRY_AFTER_S
     if tcp_ok_but_dead:
         cause = (
-            "%d 台服务器端口能连上，但通达信协议握手/取数被拒。"
+            f"{tcp_ok_but_dead} 台服务器端口能连上，但通达信协议握手/取数被拒。"
             "这通常是协议层被拦（代理、防火墙、公司网络对 TCP 7709 的策略），"
-            "换服务器解决不了。" % tcp_ok_but_dead
+            "换服务器解决不了。"
         )
     else:
         cause = "内置服务器表里没有一台的 TCP 7709 能连上，请检查网络连通性。"
     raise RuntimeError(
-        "mootdx 通达信服务器不可用：%s"
-        "可改用 6 位股票代码直接查询。%.0f 秒内将直接快速失败、不再逐台重探。"
-        % (cause, _MOOTDX_RETRY_AFTER_S)
+        f"mootdx 通达信服务器不可用：{cause}"
+        f"可改用 6 位股票代码直接查询。{_MOOTDX_RETRY_AFTER_S:.0f} 秒内将直接快速失败、不再逐台重探。"
     )
 
 
@@ -246,6 +245,7 @@ def get_insider_transactions(
     """
     import re as _re
     from datetime import datetime
+
     from .utils import normalize_ticker
 
     code = normalize_ticker(ticker)
@@ -281,3 +281,175 @@ def get_insider_transactions(
 
     except Exception as e:
         return f"Error retrieving insider/shareholder data for {code}: {str(e)}"
+
+
+def get_insider_change_chart(
+    ticker: str = "",
+    market: str = "all",
+    curr_date: str = "",
+) -> str:
+    """重要股东增减持明细（沪深北交易所董监高持股变动汇总，按公告日期降序）。
+
+    Data source:
+      * SSE  akshare stock_share_hold_change_sse（一次拉全量，量纲 **股**）
+      * SZSE 直连 www.szse.cn/api CATALOGID=1801_cxda（PAGENO=1 即最新页，
+        量纲 **万股**；只取前 3 页，避免 akshare 全量 6196 页遍历）
+      * BSE  akshare stock_share_hold_change_bse（全量仅数条，量纲 **万股**）
+
+    三所列名/量纲不一致，先各自归一为万股行再合并排序；``变动方向`` 各所
+    均无现成列，按变动股数符号派生（正=增持 / 负=减持）。
+
+    Returns markdown::
+
+        # 增减持
+        数据日期: YYYY-MM-DD
+        共 N 条记录
+        公告日期 | 证券代码 | 证券简称 | 变动人 | 职务 | 变动方向 | 变动股数(万股) | 成交均价(元) | 变动后持股(万股) | 变动原因
+    """
+    from datetime import datetime
+
+    lines = ["# 增减持"]
+
+    ref_date = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else datetime.now()
+
+    lines.append(f"\n数据日期: {ref_date.strftime('%Y-%m-%d')}")
+
+    # 可选：按个股过滤（用于个股「股东动向」降级；留空则全市场）
+    tcode = str(ticker or "").strip().split(".")[0]
+
+    def _num(v) -> float | None:
+        try:
+            if v is None or v == "":
+                return None
+            f = float(str(v).replace(",", ""))
+            return None if f != f else f  # NaN → None
+        except (TypeError, ValueError):
+            return None
+
+    def _direction(shares: float | None) -> str:
+        if shares is None or shares == 0:
+            return ""
+        return "增持" if shares > 0 else "减持"
+
+    rows: list[dict] = []
+
+    # ── SSE（akshare，一次拉全量；股 → 万股） ──────────────────────────────
+    if market in ("all", "sh"):
+        try:
+            import akshare as ak
+
+            df = ak.stock_share_hold_change_sse()
+            if df is not None and not df.empty:
+                for _, r in df.iterrows():
+                    shares = _num(r.get("变动数"))
+                    after = _num(r.get("变动后持股数"))
+                    rows.append({
+                        "date": str(r.get("变动日期", ""))[:10],
+                        "code": str(r.get("公司代码", "") or ""),
+                        "name": str(r.get("公司名称", "") or ""),
+                        "person": str(r.get("姓名", "") or ""),
+                        "position": str(r.get("职务", "") or ""),
+                        "direction": _direction(shares),
+                        "shares_wan": shares / 1e4 if shares is not None else None,
+                        "price": _num(r.get("本次变动平均价格")),
+                        "after_wan": after / 1e4 if after is not None else None,
+                        "reason": str(r.get("变动原因", "") or ""),
+                    })
+        except Exception as exc:
+            logger.warning("insider SSE fetch failed: %s", exc)
+
+    # ── SZSE（直连分页 API，第 1 页即最新；万股原值） ────────────────────────
+    if market in ("all", "sz"):
+        try:
+            from .http_client import default_client
+
+            szse_url = "https://www.szse.cn/api/report/ShowReport/data"
+            szse_params = {
+                "SHOWTYPE": "JSON",
+                "CATALOGID": "1801_cxda",
+                "TABKEY": "tab1",
+                "random": "0.7874198771222201",
+            }
+            total_pages = 1
+            for page in range(1, 4):  # 最多 3 页（约 150 条），第 1 页即最新
+                if page > total_pages:
+                    break
+                pj = default_client.get(
+                    szse_url, params={**szse_params, "PAGENO": str(page)}, timeout=20
+                ).json()
+                meta = (pj[0].get("metadata") or {}) if pj else {}
+                if page == 1:
+                    try:
+                        total_pages = min(int(meta.get("pagecount", 1)), 3)
+                    except (TypeError, ValueError):
+                        total_pages = 1
+                for r in pj[0].get("data") or []:
+                    shares = _num(r.get("bdgs"))
+                    rows.append({
+                        "date": str(r.get("jyrq", ""))[:10],
+                        "code": str(r.get("zqdm", "") or ""),
+                        "name": str(r.get("zqjc", "") or ""),
+                        "person": str(r.get("gdxm", "") or r.get("ggxm", "") or ""),
+                        "position": str(r.get("zw", "") or ""),
+                        "direction": _direction(shares),
+                        "shares_wan": shares,
+                        "price": _num(r.get("bdjj")),
+                        "after_wan": _num(r.get("cgzs")),
+                        "reason": str(r.get("bdyy", "") or ""),
+                    })
+        except Exception as exc:
+            logger.warning("insider SZSE fetch failed: %s", exc)
+
+    # ── BSE（akshare，全量仅数条；万股原值） ────────────────────────────────
+    if market in ("all", "bj"):
+        try:
+            import akshare as ak
+
+            df = ak.stock_share_hold_change_bse()
+            if df is not None and not df.empty:
+                for _, r in df.iterrows():
+                    shares = _num(r.get("变动股数"))
+                    rows.append({
+                        "date": str(r.get("变动日期", ""))[:10],
+                        "code": str(r.get("代码", "") or ""),
+                        "name": str(r.get("简称", "") or ""),
+                        "person": str(r.get("姓名", "") or ""),
+                        "position": str(r.get("职务", "") or ""),
+                        "direction": _direction(shares),
+                        "shares_wan": shares,
+                        "price": _num(r.get("变动均价")),
+                        "after_wan": _num(r.get("变动后持股数")),
+                        "reason": str(r.get("变动原因", "") or ""),
+                    })
+        except Exception as exc:
+            logger.warning("insider BSE fetch failed: %s", exc)
+
+    if not rows:
+        lines.append("\n暂无增减持数据。")
+        return "\n".join(lines)
+
+    # 仅在传入有效个股代码时按个股过滤；000000/空 等占位符代表全市场视图。
+    if tcode and tcode.isdigit() and tcode not in ("000000", "0"):
+        rows = [r for r in rows if str(r.get("code", "")) == tcode]
+        if not rows:
+            lines.append(f"\n暂无 {tcode} 的增减持数据。")
+            return "\n".join(lines)
+
+    rows.sort(key=lambda r: r["date"], reverse=True)
+
+    def _fmt(v: float | None) -> str:
+        return "-" if v is None else f"{v:.2f}"
+
+    lines.append(f"\n共 {len(rows)} 条记录")
+    lines.append(
+        "公告日期 | 证券代码 | 证券简称 | 变动人 | 职务 | 变动方向 | "
+        "变动股数(万股) | 成交均价(元) | 变动后持股(万股) | 变动原因"
+    )
+    for r in rows[:50]:
+        lines.append(
+            f"  {r['date']} | {r['code']} | {r['name']} | {r['person']} | {r['position']} | "
+            f"{r['direction']} | {_fmt(r['shares_wan'])} | {_fmt(r['price'])} | "
+            f"{_fmt(r['after_wan'])} | {r['reason']}"
+        )
+
+    return "\n".join(lines)

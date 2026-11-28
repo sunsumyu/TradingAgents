@@ -23,7 +23,6 @@ from .models import (
     AlertCondition,
     CompositeSignal,
     Signal,
-    SignalStrength,
     SignalType,
     Strategy,
     StrategyResult,
@@ -97,7 +96,7 @@ class SignalEngine:
 
         # Fetch OHLCV data
         from tradingagents.chart_engine.timeframes import Timeframe
-        tf = Timeframe(timeframe)
+        Timeframe(timeframe)
         df = self._data.get_ohlcv(
             ticker, timeframe,
             start_date="2024-01-01",
@@ -204,7 +203,7 @@ class SignalEngine:
 
         for i in range(1, len(df)):
             row = df.iloc[i]
-            prev_row = df.iloc[i - 1]
+            df.iloc[i - 1]
             price = float(row["close"])
 
             # Check strategy rules
@@ -323,27 +322,26 @@ class SignalEngine:
                 else None
             )
 
-            if alert.condition == AlertCondition.PRICE_ABOVE and price >= alert.threshold:
-                should_trigger = True
-            elif alert.condition == AlertCondition.PRICE_BELOW and price <= alert.threshold:
-                should_trigger = True
-            elif alert.condition == AlertCondition.VOLUME_ABOVE and volume >= alert.threshold:
+            if alert.condition == AlertCondition.PRICE_ABOVE and price >= alert.threshold or alert.condition == AlertCondition.PRICE_BELOW and price <= alert.threshold or alert.condition == AlertCondition.VOLUME_ABOVE and volume >= alert.threshold:
                 should_trigger = True
             elif alert.condition == AlertCondition.INDICATOR_ABOVE:
                 should_trigger = ind_value is not None and ind_value >= alert.threshold
             elif alert.condition == AlertCondition.INDICATOR_BELOW:
                 should_trigger = ind_value is not None and ind_value <= alert.threshold
-            elif alert.condition in (AlertCondition.CROSS_ABOVE, AlertCondition.CROSS_BELOW):
-                # Needs both sides of the comparison: the indicator line now
-                # and the previous check's price/line baseline.
-                if ind_value is not None and alert.last_price is not None \
-                        and alert.last_indicator_value is not None:
-                    was_above = alert.last_price >= alert.last_indicator_value
-                    is_above = price >= ind_value
-                    if alert.condition == AlertCondition.CROSS_ABOVE:
-                        should_trigger = not was_above and is_above
-                    else:
-                        should_trigger = was_above and not is_above
+            # Cross detection needs both sides of the comparison: the indicator
+            # line now and the previous check's price/line baseline.
+            elif (
+                alert.condition in (AlertCondition.CROSS_ABOVE, AlertCondition.CROSS_BELOW)
+                and ind_value is not None
+                and alert.last_price is not None
+                and alert.last_indicator_value is not None
+            ):
+                was_above = alert.last_price >= alert.last_indicator_value
+                is_above = price >= ind_value
+                cross_up = alert.condition == AlertCondition.CROSS_ABOVE
+                should_trigger = (
+                    (not was_above and is_above) if cross_up else (was_above and not is_above)
+                )
             # Unknown conditions: never trigger silently
 
             # Update the cross-detection baseline. Both sides must come from
@@ -446,32 +444,40 @@ class SignalEngine:
             elif indicator == "MACD":
                 dif = data.get("dif", [])
                 dea = data.get("dea", [])
-                if len(dif) >= 2 and len(dea) >= 2:
-                    if dif[-1] is not None and dea[-1] is not None:
-                        # Golden cross (bullish) or death cross (bearish)
-                        if dif[-1] > dea[-1] and dif[-2] <= dea[-2]:
-                            return 80  # Golden cross
-                        elif dif[-1] < dea[-1] and dif[-2] >= dea[-2]:
-                            return 20  # Death cross
-                        elif dif[-1] > dea[-1]:
-                            return 60  # Above signal
-                        else:
-                            return 40  # Below signal
+                if (
+                    len(dif) >= 2
+                    and len(dea) >= 2
+                    and dif[-1] is not None
+                    and dea[-1] is not None
+                ):
+                    # Golden cross (bullish) or death cross (bearish)
+                    if dif[-1] > dea[-1] and dif[-2] <= dea[-2]:
+                        return 80  # Golden cross
+                    elif dif[-1] < dea[-1] and dif[-2] >= dea[-2]:
+                        return 20  # Death cross
+                    elif dif[-1] > dea[-1]:
+                        return 60  # Above signal
+                    else:
+                        return 40  # Below signal
                 return 50.0
 
             elif indicator == "KDJ":
                 k = data.get("k", [])
                 d = data.get("d", [])
-                if len(k) >= 2 and len(d) >= 2:
-                    if k[-1] is not None and d[-1] is not None:
-                        if k[-1] < 20 and d[-1] < 20:
-                            return 75  # Oversold
-                        elif k[-1] > 80 and d[-1] > 80:
-                            return 25  # Overbought
-                        elif k[-1] > d[-1]:
-                            return 60
-                        else:
-                            return 40
+                if (
+                    len(k) >= 2
+                    and len(d) >= 2
+                    and k[-1] is not None
+                    and d[-1] is not None
+                ):
+                    if k[-1] < 20 and d[-1] < 20:
+                        return 75  # Oversold
+                    elif k[-1] > 80 and d[-1] > 80:
+                        return 25  # Overbought
+                    elif k[-1] > d[-1]:
+                        return 60
+                    else:
+                        return 40
                 return 50.0
 
             elif indicator == "BOLL":
@@ -491,10 +497,14 @@ class SignalEngine:
             elif indicator == "DMI":
                 plus_di = data.get("plus_di", [])
                 minus_di = data.get("minus_di", [])
-                if plus_di and minus_di:
-                    if plus_di[-1] is not None and minus_di[-1] is not None:
-                        diff = plus_di[-1] - minus_di[-1]
-                        return 50 + diff * 0.5
+                if (
+                    plus_di
+                    and minus_di
+                    and plus_di[-1] is not None
+                    and minus_di[-1] is not None
+                ):
+                    diff = plus_di[-1] - minus_di[-1]
+                    return 50 + diff * 0.5
                 return 50.0
 
             # Default: neutral
@@ -537,7 +547,7 @@ class SignalEngine:
             return 50.0
 
         scores = list(indicator_scores.values())
-        mean = np.mean(scores)
+        np.mean(scores)
         std = np.std(scores)
 
         # Low std = high agreement = high confidence

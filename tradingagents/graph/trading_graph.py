@@ -1,10 +1,11 @@
 # TradingAgents/graph/trading_graph.py
 
+import contextlib
 import logging
 import os
 from typing import Any
 
-import yfinance as yf  # re-export for backward compat (tests patch tg.yf.Ticker)
+import yfinance as yf  # noqa: F401 — re-export for backward compat (tests patch tg.yf.Ticker)
 from langgraph.prebuilt import ToolNode
 
 from tradingagents.agents.utils.agent_utils import (
@@ -13,17 +14,16 @@ from tradingagents.agents.utils.agent_utils import (
 )
 from tradingagents.agents.utils.memory import TradingMemoryLog
 from tradingagents.dataflows.config import set_config
-from tradingagents.dataflows.utils import safe_ticker_component
 from tradingagents.default_config import DEFAULT_CONFIG
-from tradingagents.llm_clients import create_llm_client
-from tradingagents.llm_clients.factory import create_quick_llm, create_deep_llm
+from tradingagents.llm_clients.factory import create_deep_llm, create_quick_llm
 
 from .checkpointer import checkpoint_step, clear_checkpoint, get_checkpointer, thread_id
 from .conditional_logic import ConditionalLogic
 from .graph_variant_cache import GraphVariantCache
-from .llm_client_manager import coerce_max_retries as _coerce_max_retries  # re-export for backward compat
-from .llm_client_manager import get_provider_kwargs
-from .memory_orchestrator import resolve_pending_entries
+from .llm_client_manager import (
+    coerce_max_retries as _coerce_max_retries,  # noqa: F401 — re-export for backward compat
+    get_provider_kwargs,
+)
 from .propagation import Propagator
 from .reflection import Reflector
 from .report_writer import save_reports as _save_reports
@@ -374,12 +374,17 @@ class TradingAgentsGraph:
         finally:
             # Restore unwrapped LLMs so the next run starts clean.
             if _llm_cache is not None:
-                stats = _llm_cache.stats()
-                logger.info(
-                    "LLM cache stats for %s: %s", company_name, stats
-                )
-                _llm_cache.prune_expired()
-                _llm_cache.close()
+                try:
+                    stats = _llm_cache.stats()
+                    logger.info(
+                        "LLM cache stats for %s: %s", company_name, stats
+                    )
+                    _llm_cache.prune_expired()
+                except Exception as exc:
+                    logger.warning("LLM cache cleanup failed: %s", exc)
+                finally:
+                    with contextlib.suppress(Exception):
+                        _llm_cache.close()
                 self.quick_thinking_llm = self._base_quick_thinking_llm
                 self.deep_thinking_llm = self._base_deep_thinking_llm
                 # Rebuild graph setup with unwrapped LLMs (use cached variant).

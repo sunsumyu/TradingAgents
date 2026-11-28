@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re as _re
+from collections.abc import Callable
 from datetime import date
-from typing import Any, Callable, NamedTuple
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel, Field
 
@@ -103,8 +105,12 @@ SCREENER_SYSTEM_PROMPT = """\
 - lockup_expiry: 解禁（未来有解禁 / 无解禁）
 - pe_ratio: 市盈率（< N / > N）
 - market_cap: 市值（> N亿 / < N亿）
-- industry: 行业（消费/科技/金融/医药/新能源 等）
+- industry: 行业（消费/科技/金融/医药/新能源/半导体 等）
 - change_pct: 涨跌幅（> N% / < N%）
+- roe: 净资产收益率 ROE（> N% / < N%）
+- eps: 每股收益（> N / < N）
+- dividend_yield: 股息率（> N% / < N%）
+- pb_ratio: 市净率（< N / > N）
 
 运算符（operator）：
 >, <, >=, <=, =, in, matches, contains, 连续加仓, net_buy
@@ -124,12 +130,115 @@ SCREENER_SYSTEM_PROMPT = """\
 - 行业关键词映射到 industry field，operator="in"
 - 如果用户没有明确排序要求，sort_by 设为 null
 - 如果条件不涉及某个数据源，不要添加对应的filter
+- 组合条件（如"市值大于500亿、ROE超15%的半导体股"）应拆分为多个独立filter
+- 所有条件之间默认为"且"（AND）关系
 """
 
 SCREENER_USER_PROMPT = """\
 选股条件：{query}
 
 请将上述条件解析为JSON过滤器。只输出JSON，不要其他内容。"""
+
+
+# ── Regex fallback parser (used when LLM is unavailable) ──────────────────────
+
+# Available field descriptions for user-facing error messages
+SCREENER_FIELDS_HELP = (
+    "可用筛选字段：pe_ratio(市盈率)、pb_ratio(市净率)、market_cap(市值)、"
+    "roe(净资产收益率)、eps(每股收益)、dividend_yield(股息率)、"
+    "change_pct(涨跌幅)、industry(行业)、"
+    "northbound_flow(北向资金)、hot_stocks(人气榜)、"
+    "concept_blocks(概念板块)、dragon_tiger(龙虎榜)。"
+)
+
+# Regex patterns compiled once at module load
+
+# Operator pattern: supports both symbolic (<, <=, >, >=, =) and Chinese (大于, 小于, etc.)
+# Capturing group for the operator
+_OP_PAT = r"([<>=!]+|大于|小于|不小于|不大于|等于|不低于|不超过|高于|低于)"
+_OP_MAP = {
+    "<": "<", "<=": "<=", ">": ">", ">=": ">=", "=": "=", "==": "=",
+    "大于": ">", "小于": "<", "不小于": ">=", "不大于": "<=",
+    "等于": "=", "不低于": ">=", "不超过": "<=", "高于": ">", "低于": "<",
+}
+_NUM_PAT = r"([\d.]+)\s*%?"
+
+_PE_RE = _re.compile(r"(?:pe|市盈率)\s*" + _OP_PAT + r"\s*" + _NUM_PAT, _re.IGNORECASE)
+_PB_RE = _re.compile(r"(?:pb|市净率)\s*" + _OP_PAT + r"\s*" + _NUM_PAT, _re.IGNORECASE)
+_ROE_RE = _re.compile(r"(?:roe|净资产收益率)\s*" + _OP_PAT + r"\s*" + _NUM_PAT, _re.IGNORECASE)
+_EPS_RE = _re.compile(r"(?:eps|每股收益)\s*" + _OP_PAT + r"\s*" + _NUM_PAT, _re.IGNORECASE)
+_DIV_RE = _re.compile(r"股息率\s*" + _OP_PAT + r"\s*" + _NUM_PAT, _re.IGNORECASE)
+_MCAP_RE = _re.compile(r"市值\s*" + _OP_PAT + r"\s*([\d.]+)\s*亿?")
+_CHG_RE = _re.compile(r"(?:涨幅|涨跌幅)\s*" + _OP_PAT + r"\s*" + _NUM_PAT, _re.IGNORECASE)
+
+_INDUSTRY_KEYWORDS = {
+    "消费": "消费", "科技": "科技", "金融": "金融", "医药": "医药",
+    "新能源": "新能源", "半导体": "半导体", "白酒": "白酒",
+    "银行": "银行", "地产": "地产", "房地产": "地产",
+    "军工": "军工", "汽车": "汽车", "电子": "电子",
+    "计算机": "计算机", "通信": "通信", "传媒": "传媒",
+}
+
+
+def _parse_query_regex(query: str) -> ScreenerCriteria:
+    """Regex fallback parser when LLM is unavailable or fails.
+
+    Extracts simple numeric conditions from Chinese NL queries.
+    """
+    filters: list[ScreenerFilter] = []
+
+    for regex, field in [
+        (_PE_RE, "pe_ratio"),
+        (_PB_RE, "pb_ratio"),
+        (_ROE_RE, "roe"),
+        (_EPS_RE, "eps"),
+        (_DIV_RE, "dividend_yield"),
+        (_MCAP_RE, "market_cap"),
+        (_CHG_RE, "change_pct"),
+    ]:
+        m = regex.search(query)
+        if m:
+            op_raw = m.group(1)
+            op = _OP_MAP.get(op_raw, op_raw)
+            val_str = m.group(2)
+            try:
+                val = float(val_str)
+            except ValueError:
+                continue
+            filters.append(ScreenerFilter(field=field, operator=op, value=val))
+
+    # Industry keywords
+    for kw, mapped in _INDUSTRY_KEYWORDS.items():
+        if kw in query:
+            filters.append(ScreenerFilter(field="industry", operator="in", value=mapped))
+            break  # only one industry filter
+
+    # Feature-keyword phrases (e.g. the GUI's preset queries). These cover the
+    # non-numeric vocabulary the NL prompt teaches the LLM, so the built-in
+    # presets still resolve to real filters when no LLM is available.
+    have = {f.field for f in filters}
+    for pat, field, op, value, period in [
+        (r"北向|沪股通|深股通", "northbound_flow", None, True, "5日"),
+        (r"人气|热度|龙头", "hot_stocks", "matches", True, None),
+        (r"龙虎榜", "dragon_tiger", None, 0, None),
+        (r"概念板块|概念|题材", "concept_blocks", "contains", "", None),
+        (r"高股息|股息率", "dividend_yield", ">", 3, None),
+        (r"低估值|低估|价值股|蓝筹", "pe_ratio", "<", 15, None),
+    ]:
+        if field in have or not _re.search(pat, query):
+            continue
+        if field == "northbound_flow":
+            op = "连续加仓" if "连续" in query else "net_buy"
+        elif field == "dragon_tiger":
+            op = "net_buy" if ("净买入" in query or "净买" in query) else "matches"
+        filters.append(ScreenerFilter(field=field, operator=op, value=value, period=period))
+        have.add(field)
+
+    # PEG is not a numeric field name in the regex table; map it explicitly.
+    if "peg" in query.lower() and "profit_forecast" not in have:
+        filters.append(ScreenerFilter(field="profit_forecast", operator="<", value=1))
+
+    return ScreenerCriteria(filters=filters)
 
 
 # ── LLM parsing ──────────────────────────────────────────────────────────────
@@ -169,6 +278,11 @@ def _parse_query_with_llm(query: str, config: dict[str, Any]) -> ScreenerCriteri
         )
     except Exception as exc:
         logger.warning("LLM parse failed for query '%s': %s", query, exc)
+        # Fall back to regex parser
+        fallback = _parse_query_regex(query)
+        if fallback.filters:
+            logger.info("Regex fallback parsed %d filters for '%s'", len(fallback.filters), query)
+            return fallback
         return ScreenerCriteria()
 
 
@@ -319,9 +433,10 @@ def _translate_filters(filters: list[ScreenerFilter]) -> list[_FilterPlan]:
 
             if isinstance(f.value, list):
                 # OR-of-substrings — not expressible in engine operators
-                joined_any = lambda d, _names=_names, _vals=f.value: any(
-                    str(v) in _names(d) for v in _vals
-                )
+                def joined_any(d, _names=_names, _vals=f.value):
+                    return any(
+                                    str(v) in _names(d) for v in _vals
+                                )
                 plan = plan._replace(predicate=joined_any)
             else:
                 plan = plan._replace(
@@ -354,9 +469,10 @@ def _translate_filters(filters: list[ScreenerFilter]) -> list[_FilterPlan]:
                     ),
                 )  # No sentinel: legacy fails when no records
             else:
-                has_records = lambda d: len(
-                    d.get("dragon_tiger", {}).get("appearances", [])
-                ) > 0
+                def has_records(d):
+                    return len(
+                                    d.get("dragon_tiger", {}).get("appearances", [])
+                                ) > 0
                 plan = plan._replace(predicate=has_records)
 
         elif f.field == "profit_forecast":
@@ -376,9 +492,10 @@ def _translate_filters(filters: list[ScreenerFilter]) -> list[_FilterPlan]:
 
         elif f.field == "lockup_expiry":
             want = f.value is True or str(f.value).lower() == "true"
-            has_future = lambda d, _want=want: bool(
-                d.get("lockup_expiry", {}).get("has_future", False)
-            ) == _want
+            def has_future(d, _want=want):
+                return bool(
+                            d.get("lockup_expiry", {}).get("has_future", False)
+                        ) == _want
             plan = plan._replace(predicate=has_future)
 
         else:
@@ -411,7 +528,7 @@ def _score_stock(
     details: dict[str, Any] = {}
     total_filters = len(plans) if plans else 1
 
-    for plan, matched in zip(plans, matches):
+    for plan, matched in zip(plans, matches, strict=False):
         if matched:
             score += 100.0 / total_filters
         details[plan.field] = {"matched": matched, "filter": plan.filt.model_dump()}
@@ -452,21 +569,32 @@ def run_screener(
 
     engine = ScreenerEngine()
 
-    # Step 1: Parse NL → structured filters
-    criteria = _parse_query_with_llm(query, config)
+    # Detect if the query itself is a stock code and route to ticker_hint path
+    resolved_ticker = ticker_hint
+    if not resolved_ticker and query:
+        stripped = query.strip()
+        if is_astock_code(stripped):
+            resolved_ticker = stripped
 
-    if not criteria.filters:
+    # Step 1: Parse NL → structured filters (skip for bare stock code queries)
+    if resolved_ticker and not ticker_hint:
+        # Query is a bare stock code: skip NL parsing, use minimal criteria
+        criteria = _parse_query_with_llm("", config)
+    else:
+        criteria = _parse_query_with_llm(query, config)
+
+    if not criteria.filters and not resolved_ticker:
         return ScreenerResponse(
             query=query,
             parsed_criteria=criteria,
             results=[],
             count=0,
-            suggestion="无法解析选股条件，请尝试更具体的描述，例如「PE<20的消费股」。",
+            suggestion=f"无法解析选股条件。{SCREENER_FIELDS_HELP}请尝试如「PE<20的消费股」「市值>500亿且ROE>15%」。",
         )
 
     # Step 2: Get candidate stocks
-    if ticker_hint and is_astock_code(ticker_hint):
-        candidates = [{"ticker": ticker_hint, "name": ""}]
+    if resolved_ticker and is_astock_code(resolved_ticker):
+        candidates = [{"ticker": resolved_ticker, "name": ""}]
     else:
         candidates = _get_candidate_stocks(criteria.filters, config)
 

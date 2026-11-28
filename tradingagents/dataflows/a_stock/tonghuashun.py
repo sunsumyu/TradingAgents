@@ -8,14 +8,14 @@ from __future__ import annotations
 import io
 import logging
 import math
-from typing import Annotated
-from datetime import datetime
 from collections import Counter
+from datetime import datetime
+from typing import Annotated
 
 import pandas as pd
-import requests as _requests
 
-from .utils import _UA, normalize_ticker, is_historical, snapshot_notice
+from .http_client import sina_client
+from .utils import _UA, is_historical, normalize_ticker, snapshot_notice
 
 logger = logging.getLogger(__name__)
 
@@ -27,14 +27,21 @@ def _ths_eps_forecast(code: str) -> pd.DataFrame:
         "User-Agent": _UA,
         "Referer": "https://basic.10jqka.com.cn/",
     }
-    r = _requests.get(url, headers=headers, timeout=15)
-    r.encoding = "gbk"
-    dfs = pd.read_html(io.StringIO(r.text))
-    for df in dfs:
-        cols = [str(c) for c in df.columns]
-        if any("每股收益" in c or "均值" in c for c in cols):
-            return df
-    return dfs[0] if dfs else pd.DataFrame()
+    try:
+        r = sina_client.get(url, headers=headers, timeout=15)
+        r.encoding = "gbk"
+        dfs = pd.read_html(io.StringIO(r.text))
+        for df in dfs:
+            cols = [str(c) for c in df.columns]
+            if any("每股收益" in c or "均值" in c for c in cols):
+                return df
+        return dfs[0] if dfs else pd.DataFrame()
+    except ValueError:
+        # pd.read_html raises ValueError when no tables found
+        return pd.DataFrame()
+    except Exception as e:
+        logger.warning("Failed to fetch EPS forecast for %s: %s", code, e)
+        return pd.DataFrame()
 
 
 def get_profit_forecast(
@@ -52,7 +59,7 @@ def get_profit_forecast(
 
         lines = [
             f"# Consensus EPS Forecast for {code} (A-stock)",
-            f"# Source: 同花顺 analyst consensus (direct HTTP)",
+            "# Source: 同花顺 analyst consensus (direct HTTP)",
             f"# Retrieved: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
             "",
         ]
@@ -140,7 +147,7 @@ def get_hot_stocks(
                 "Chrome/117.0.0.0 Safari/537.36"
             )
         }
-        r = _requests.get(url, headers=headers, timeout=10)
+        r = sina_client.get(url, headers=headers, timeout=10)
         data = r.json()
 
         if data.get("errocode", 0) != 0:
@@ -155,7 +162,7 @@ def get_hot_stocks(
 
         lines = [
             f"# Hot Stocks with Topic Attribution ({curr_date})",
-            f"# Source: 同花顺 editorial (human-curated reason tags)",
+            "# Source: 同花顺 editorial (human-curated reason tags)",
             f"# Total: {len(rows)} stocks",
             "",
         ]

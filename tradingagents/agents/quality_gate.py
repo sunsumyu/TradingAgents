@@ -142,7 +142,7 @@ def create_quality_gate(llm: Any):
 
         # Collect only reports that are actually present
         reports = {}
-        for analyst_type, field in REPORT_FIELDS.items():
+        for field in REPORT_FIELDS.values():
             value = state.get(field, "")
             if value:
                 reports[field] = value

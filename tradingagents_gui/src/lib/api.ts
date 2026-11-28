@@ -6,6 +6,8 @@ import type {
   BacktestRequest,
   BacktestResponse,
   ChartExportRequest,
+  Goal,
+  ModelConfig,
   ModelInfo,
   NavPoint,
   PortfolioResponse,
@@ -16,10 +18,25 @@ import type {
   ScreenerResponse,
   TradeRecord,
 } from "./types";
-
-const BASE_URL = "http://127.0.0.1:8420";
+import { BACKEND_URL as BASE_URL } from "./backendUrl";
 
 // ── Helpers ─────────────────────────────────────────────────────────────────────
+
+/** Map a platform-based model selection to the backend `ModelConfig` shape. */
+function platformModelConfig(
+  config: AnalysisConfig,
+  platformId: string,
+  model: string,
+): ModelConfig | null {
+  const platform = config.llm_platforms.find((p) => p.id === platformId);
+  if (!platform || !model) return null;
+  return {
+    provider: platform.provider,
+    model,
+    api_key: platform.api_key || null,
+    backend_url: platform.backend_url || null,
+  };
+}
 
 async function handle<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -29,6 +46,10 @@ async function handle<T>(res: Response): Promise<T> {
       detail = body.detail ?? body.message ?? detail;
     } catch {
       /* not JSON */
+    }
+    if (res.status === 429) {
+      const retryAfter = res.headers.get("Retry-After");
+      if (retryAfter) detail += `（建议等待 ${retryAfter} 秒后再试）`;
     }
     throw new Error(detail);
   }
@@ -84,18 +105,6 @@ export const api = {
 
   /** POST /api/analyze — maps frontend config → backend AnalyzeRequest schema */
   async startAnalysis(config: AnalysisConfig, resume: boolean = false): Promise<AnalyzeResponse> {
-    // Convert platform-based config to backend ModelConfig format
-    const getPlatformModelConfig = (platformId: string, model: string) => {
-      const platform = config.llm_platforms.find(p => p.id === platformId);
-      if (!platform || !model) return null;
-      return {
-        provider: platform.provider,
-        model: model,
-        api_key: platform.api_key || null,
-        backend_url: platform.backend_url || null,
-      };
-    };
-
     const req: AnalyzeRequest = {
       ticker: config.ticker,
       date: config.date,
@@ -103,8 +112,8 @@ export const api = {
       analysts: config.analysts,
       depth: config.depth,
       // Multi-platform LLM config
-      quick_model: getPlatformModelConfig(config.quick_model.platform_id, config.quick_model.model),
-      deep_model: getPlatformModelConfig(config.deep_model.platform_id, config.deep_model.model),
+      quick_model: platformModelConfig(config, config.quick_model.platform_id, config.quick_model.model),
+      deep_model: platformModelConfig(config, config.deep_model.platform_id, config.deep_model.model),
       // Legacy single-provider config (backward compatible)
       llm_provider: config.llm_provider,
       deep_think_llm: config.deep_think_llm,
@@ -128,6 +137,24 @@ export const api = {
       throw new Error("Report not ready yet");
     }
     return handle<ReportResponse>(res);
+  },
+
+  /** POST /api/llm-test — probe an LLM provider/model with a minimal call */
+  async llmTest(payload: {
+    provider: string;
+    model: string;
+    api_key?: string | null;
+    backend_url?: string | null;
+  }): Promise<{ ok: boolean; message: string; provider?: string; model?: string }> {
+    const res = await fetch(`${BASE_URL}/api/llm-test`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      // Backend caps the probe at ~20s; leave headroom so the real reason
+      // (bad key / unreachable URL) is shown instead of a client timeout.
+      signal: AbortSignal.timeout(45000),
+    });
+    return handle(res);
   },
 
   /** Open an SSE stream to /api/analyze/{task_id}/stream */
@@ -360,17 +387,47 @@ export const api = {
     return handle<PortfolioResponse>(resp);
   },
 
+  /** GET /api/portfolio/goals — investment goals with progress */
+  async getPortfolioGoals(): Promise<Goal[]> {
+    const resp = await fetch(`${BASE_URL}/api/portfolio/goals`);
+    return handle<Goal[]>(resp);
+  },
+
+  /** POST /api/portfolio/goals — set/replace goals */
+  async setPortfolioGoals(goals: Goal[]): Promise<Goal[]> {
+    const resp = await fetch(`${BASE_URL}/api/portfolio/goals`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(goals),
+    });
+    return handle<Goal[]>(resp);
+  },
+
   /** POST /api/screener — natural-language stock screener (Phase 6) */
   async runScreener(
     query: string,
     maxResults: number = 20,
+    config?: AnalysisConfig,
     tickerHint?: string,
     signal?: AbortSignal,
   ): Promise<ScreenerResponse> {
+    // Forward the user's configured quick model so NL parsing uses the same
+    // credentials as analysis; without it the backend falls back to the
+    // unconfigured server default and every preset fails to parse.
+    const quick_model = config
+      ? platformModelConfig(config, config.quick_model.platform_id, config.quick_model.model)
+      : null;
     const resp = await fetch(`${BASE_URL}/api/screener`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query, max_results: maxResults, ticker_hint: tickerHint ?? null }),
+      body: JSON.stringify({
+        query,
+        max_results: maxResults,
+        ticker_hint: tickerHint ?? null,
+        quick_model,
+        llm_provider: config?.llm_provider,
+        backend_url: config?.llm_proxy_url || null,
+      }),
       signal,
     });
     if (!resp.ok) {
@@ -428,5 +485,117 @@ export const api = {
       throw new Error(detail);
     }
     return resp.blob();
+  },
+
+  /** GET /api/hot-stocks - market-wide hot stocks panel with 4 sections */
+  async getHotStocksPanel(dateStr?: string, signal?: AbortSignal): Promise<import("./types").HotStocksPanelResponse> {
+    const url = new URL(`${BASE_URL}/api/hot-stocks`);
+    if (dateStr) url.searchParams.set("date", dateStr);
+    const resp = await fetch(url.toString(), { signal });
+    if (!resp.ok) {
+      let detail = `热门股票面板请求失败: HTTP ${resp.status}`;
+      try {
+        const body = await resp.json();
+        detail = body.detail ?? detail;
+      } catch {
+        /* not JSON */
+      }
+      throw new Error(detail);
+    }
+    return resp.json();
+  },
+
+  /** GET /api/stock-list — 全市场行情分页（服务端搜索/筛选/排序）。 */
+  async getStockList(
+    params: {
+      market?: string;
+      board?: string;
+      q?: string;
+      sort?: string;
+      order?: "asc" | "desc";
+      page?: number;
+      page_size?: number;
+      refresh?: boolean;
+    } = {},
+    signal?: AbortSignal,
+  ): Promise<import("./types").StockListResponse> {
+    const sp = new URLSearchParams();
+    if (params.market) sp.set("market", params.market);
+    if (params.board) sp.set("board", params.board);
+    if (params.q) sp.set("q", params.q);
+    if (params.sort) sp.set("sort", params.sort);
+    if (params.order) sp.set("order", params.order);
+    if (params.page != null) sp.set("page", String(params.page));
+    if (params.page_size != null) sp.set("page_size", String(params.page_size));
+    if (params.refresh) sp.set("refresh", "true");
+    const resp = await fetch(`${BASE_URL}/api/stock-list?${sp.toString()}`, { signal });
+    return handle<import("./types").StockListResponse>(resp);
+  },
+
+  /** GET /api/global-quotes — 港股/美股行情分页（服务端搜索/筛选/排序，Phase 17.37）。 */
+  async getGlobalQuotes(
+    params: {
+      market: "hk" | "us";
+      board?: string;
+      q?: string;
+      sort?: string;
+      order?: "asc" | "desc";
+      page?: number;
+      page_size?: number;
+      refresh?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<import("./types").GlobalQuotesResponse> {
+    const sp = new URLSearchParams();
+    sp.set("market", params.market);
+    if (params.board) sp.set("board", params.board);
+    if (params.q) sp.set("q", params.q);
+    if (params.sort) sp.set("sort", params.sort);
+    if (params.order) sp.set("order", params.order);
+    if (params.page != null) sp.set("page", String(params.page));
+    if (params.page_size != null) sp.set("page_size", String(params.page_size));
+    if (params.refresh) sp.set("refresh", "true");
+    const resp = await fetch(`${BASE_URL}/api/global-quotes?${sp.toString()}`, { signal });
+    return handle<import("./types").GlobalQuotesResponse>(resp);
+  },
+
+  /** GET /api/global-indices — 全球指数快照（美股三大 + 港股三 + A 股四，Phase 17.39）。 */
+  async getGlobalIndices(signal?: AbortSignal): Promise<import("./types").GlobalIndicesResponse> {
+    const resp = await fetch(`${BASE_URL}/api/global-indices`, { signal });
+    return handle<import("./types").GlobalIndicesResponse>(resp);
+  },
+
+  /** Phase 8: Market Overview — full market dashboard data. */
+  async getMarketOverview(signal?: AbortSignal): Promise<import("./types").MarketOverviewData> {
+    const resp = await fetch(`${BASE_URL}/api/market-overview`, { signal });
+    if (!resp.ok) throw new Error(`Market overview failed: ${resp.status}`);
+    return resp.json();
+  },
+
+  /** Phase 8: Stock intraday trends for MiniChart. */
+  async getStockTrends(code: string): Promise<import("./types").IndexTrend[]> {
+    // Reuse index trends endpoint with stock secid
+    const prefix = code.startsWith("6") ? "1" : "0";
+    const resp = await fetch(
+      `${BASE_URL.replace("/api", "")}/push2/trends?secid=${prefix}.${code}`,
+    );
+    if (!resp.ok) return [];
+    const d = await resp.json();
+    return (d?.trends ?? []).map((t: string) => {
+      const parts = t.split(",");
+      return {
+        time: parts[0]?.split(" ")?.[1] ?? parts[0],
+        price: parseFloat(parts[1]) || 0,
+        avg_price: parseFloat(parts[2]) || 0,
+        volume: parseInt(parts[3]) || 0,
+      };
+    });
+  },
+
+  /** GET /api/stock-info/:ticker - structured stock info panel */
+  async getStockInfo(ticker: string): Promise<any> {
+    const resp = await fetch(`${BASE_URL}/api/stock-info/${ticker}`);
+    if (!resp.ok) throw new Error(`Stock info failed: ${resp.statusText}`);
+    return resp.json();
   },
 };

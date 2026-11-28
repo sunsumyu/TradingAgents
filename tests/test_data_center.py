@@ -2,22 +2,20 @@
 
 from __future__ import annotations
 
-import json
 import tempfile
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pandas as pd
 import pytest
 
 from tradingagents.data_center import CacheManager, DataCenter
 from tradingagents.data_center.models import (
+    FundamentalData,
+    NewsItem,
     OHLCVBar,
     Quote,
-    NewsItem,
-    FundamentalData,
 )
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Fixtures

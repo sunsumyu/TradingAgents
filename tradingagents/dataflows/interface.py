@@ -1,5 +1,6 @@
 import logging
 
+from . import a_stock as _a_stock, akshare_vendor as _akshare
 from .alpha_vantage import (
     get_balance_sheet as get_alpha_vantage_balance_sheet,
     get_cashflow as get_alpha_vantage_cashflow,
@@ -18,8 +19,6 @@ from .errors import (
     VendorRateLimitError,
 )
 from .fred import get_macro_data as get_fred_macro_data
-from . import a_stock as _a_stock
-from . import akshare_vendor as _akshare
 from .polymarket import get_prediction_markets as get_polymarket_prediction_markets
 from .y_finance import (
     get_balance_sheet as get_yfinance_balance_sheet,

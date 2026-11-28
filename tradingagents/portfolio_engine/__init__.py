@@ -13,14 +13,14 @@ Usage::
     perf = engine.get_performance(benchmark="000300")
 """
 
-from .models import (
-    Position,
-    TradeRecord,
-    PortfolioSummary,
-    PerformanceResult,
-    TradeAction,
-)
 from .engine import PortfolioEngine
+from .models import (
+    PerformanceResult,
+    PortfolioSummary,
+    Position,
+    TradeAction,
+    TradeRecord,
+)
 
 __all__ = [
     "Position",

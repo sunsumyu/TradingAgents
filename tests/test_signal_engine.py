@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from unittest.mock import MagicMock
+
 import numpy as np
 import pandas as pd
 import pytest
-from unittest.mock import MagicMock, patch
 
 from tradingagents.signal_engine import (
     Alert,
@@ -13,13 +14,10 @@ from tradingagents.signal_engine import (
     CompositeSignal,
     Signal,
     SignalEngine,
-    SignalStrength,
     SignalType,
     Strategy,
     StrategyResult,
-    TradeAction,
 )
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Fixtures

@@ -7,15 +7,15 @@ behind five methods.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any, Iterator
+from typing import Any
 
 import pandas as pd
 
 from .drawings import Drawing, DrawingManager, DrawingStyle, DrawingType
 from .indicators import INDICATOR_LIBRARY, IndicatorComputer, IndicatorResult, Signal
 from .timeframes import Timeframe
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Data classes

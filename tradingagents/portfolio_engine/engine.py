@@ -16,13 +16,10 @@ from typing import Any
 
 import numpy as np
 
-from tradingagents.data_center import DataCenter
-
 from .models import (
     PerformanceResult,
     PortfolioSummary,
     Position,
-    TradeAction,
     TradeRecord,
 )
 

@@ -18,6 +18,8 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { writeTextFile } from "@tauri-apps/plugin-fs";
 import { SignalBadge } from "./ui";
 import { HighlightedText } from "./SmartHighlight";
+import SignalDashboard from "./charts/SignalDashboard";
+import FundFlowChart from "./charts/FundFlowChart";
 import BacktestSection from "./BacktestSection";
 import TradingViewLayout from "./tradingview/TradingViewLayout";
 import { buildExportHtml } from "../lib/html-export";
@@ -232,16 +234,16 @@ function SaveDropdown({
   const defaultFilename = `${ticker}_analysis_${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
 
   const saveMarkdown = async () => {
-    console.log("[DEBUG] saveMarkdown called, save function:", typeof save);
+    console.debug("[DEBUG] saveMarkdown called, save function:", typeof save);
     try {
       const filePath = await save({
         defaultPath: `${defaultFilename}.md`,
         filters: [{ name: "Markdown", extensions: ["md"] }],
       });
-      console.log("[DEBUG] save returned:", filePath);
+      console.debug("[DEBUG] save returned:", filePath);
       if (filePath) {
         await writeTextFile(filePath, reportMd);
-        console.log("[DEBUG] file written to:", filePath);
+        console.debug("[DEBUG] file written to:", filePath);
       }
     } catch (err) {
       console.error("[DEBUG] Save markdown failed:", err);
@@ -590,6 +592,32 @@ export default function ReportPanel() {
                     bollinger={chartData.bollinger}
                     ticker={ticker}
                   />
+                </div>
+              )}
+              {/* Dashboard + fund flow: produced by the backend chart pipeline
+                  but not rendered by TradingViewLayout (ticket 10 revival). */}
+              {chartData?.dashboard && (
+                <div className="px-6 pt-4">
+                  <div className="bg-bg-surface rounded-lg border border-line overflow-hidden">
+                    <div className="px-4 py-2 border-b border-line text-[13px] font-medium text-text-primary">
+                      信号仪表盘
+                    </div>
+                    <div className="p-2">
+                      <SignalDashboard data={chartData.dashboard} />
+                    </div>
+                  </div>
+                </div>
+              )}
+              {chartData?.fundFlow && (
+                <div className="px-6 pt-4">
+                  <div className="bg-bg-surface rounded-lg border border-line overflow-hidden">
+                    <div className="px-4 py-2 border-b border-line text-[13px] font-medium text-text-primary">
+                      资金流向
+                    </div>
+                    <div className="p-2">
+                      <FundFlowChart data={chartData.fundFlow} />
+                    </div>
+                  </div>
                 </div>
               )}
               <div className="px-6 py-6">

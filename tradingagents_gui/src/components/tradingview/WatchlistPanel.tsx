@@ -12,7 +12,7 @@
  */
 
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
-import { Plus, X, ChevronDown, ChevronRight, Edit2, Trash2, MoreHorizontal } from "lucide-react";
+import { Plus, X, ChevronDown, ChevronRight, Edit2, Trash2, MoreHorizontal, Download, Eraser } from "lucide-react";
 import type { WatchlistItem, WatchlistGroup } from "./types";
 import { COLORS } from "./chart-theme";
 import { useRealtimePrices } from "../../lib/useRealtimePrices";
@@ -22,6 +22,8 @@ import {
   loadFromServer,
   syncToServer,
 } from "./watchlist-store";
+import { downloadCsv } from "../shared/GenericDataTable";
+import type { FeatureColumn } from "../../lib/types";
 
 // ── Props ───────────────────────────────────────────────────────────────────
 
@@ -37,6 +39,8 @@ export default function WatchlistPanel({ onSelect, currentTicker }: Props) {
   const [input, setInput] = useState("");
   // Which group is receiving the next "Add ticker" action
   const [activeGroupId, setActiveGroupId] = useState<string>(() => groups[0]?.id ?? "");
+  /** Phase 17.63: 分组内按涨跌幅降序排列（盯盘：强弱个股一眼可见）。 */
+  const [sortByPct, setSortByPct] = useState(false);
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
   const editInputRef = useRef<HTMLInputElement>(null);
@@ -140,20 +144,58 @@ export default function WatchlistPanel({ onSelect, currentTicker }: Props) {
     [realtimePrices],
   );
 
+  /** Phase 17.55: 全部分组自选股快照导出 CSV（含实时价/涨跌幅，所见即所得）。 */
+  const exportCsv = useCallback(() => {
+    const columns: FeatureColumn[] = [
+      { key: "group", label: "分组", unit: "text", format: "text" },
+      { key: "ticker", label: "代码", unit: "text", format: "text" },
+      { key: "name", label: "名称", unit: "text", format: "text" },
+      { key: "price", label: "最新价", unit: "元", format: "float2" },
+      { key: "change", label: "涨跌额", unit: "元", format: "float2" },
+      { key: "chg_pct", label: "涨跌幅", unit: "percent", format: "float2" },
+    ];
+    const rows = groups.flatMap((g) =>
+      g.items.map((i) => {
+        const rt = priceFor(i.ticker);
+        return {
+          group: g.name,
+          ticker: i.ticker,
+          name: rt?.name ?? i.name ?? "",
+          price: rt?.lastPrice ?? null,
+          change: rt?.change ?? null,
+          chg_pct: rt?.changePercent ?? null,
+        };
+      }),
+    );
+    downloadCsv(columns, rows, `watchlist_${new Date().toISOString().slice(0, 10)}.csv`);
+  }, [groups, priceFor]);
+
   // ── Ticker operations ────────────────────────────────────────────────────
 
   const addItem = useCallback(() => {
-    const ticker = input.trim().toUpperCase();
-    if (!ticker) return;
+    // Phase 17.64: 支持分隔符批量导入（逗号/分号/空格/换行分隔多代码）
+    const tickers = input
+      .split(/[,;\s]+/)
+      .map((t) => t.trim().toUpperCase())
+      .filter((t) => t.length > 0);
     setGroups((prev) =>
       prev.map((g) => {
         if (g.id !== activeGroupId) return g;
-        if (g.items.some((i) => i.ticker === ticker)) return g;
-        return { ...g, items: [...g.items, { ticker }] };
+        const have = new Set(g.items.map((i) => i.ticker));
+        const add = tickers.filter((t) => !have.has(t));
+        if (add.length === 0) return g;
+        return { ...g, items: [...g.items, ...add.map((ticker) => ({ ticker }))] };
       }),
     );
     setInput("");
   }, [input, activeGroupId]);
+
+  /** Phase 17.64: 清空当前分组（保留分组本身）。 */
+  const clearGroup = useCallback(() => {
+    setGroups((prev) =>
+      prev.map((g) => (g.id === activeGroupId ? { ...g, items: [] } : g)),
+    );
+  }, [activeGroupId]);
 
   const removeItem = useCallback((ticker: string) => {
     setGroups((prev) =>
@@ -261,7 +303,8 @@ export default function WatchlistPanel({ onSelect, currentTicker }: Props) {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && addItem()}
-          placeholder="Add ticker..."
+          placeholder="Add ticker...（可批量：逗号/空格分隔）"
+          title="支持批量导入：逗号/分号/空格/换行分隔多个 6 位代码"
           className="flex-1 bg-[#1E222D] text-[#D1D4DC] text-xs px-2 py-1 rounded border border-[#2B2B43] focus:outline-none focus:border-[#2962FF] placeholder:text-[#787B86]"
         />
         <button
@@ -270,7 +313,61 @@ export default function WatchlistPanel({ onSelect, currentTicker }: Props) {
         >
           <Plus size={14} />
         </button>
+        <button
+          onClick={exportCsv}
+          className="p-1 text-[#787B86] hover:text-[#D1D4DC] transition-colors"
+          title="导出全部分组快照 CSV（含实时价）"
+        >
+          <Download size={14} />
+        </button>
+        <button
+          onClick={clearGroup}
+          className="p-1 text-[#787B86] hover:text-[#F23645] transition-colors"
+          title="清空当前分组（保留分组本身）"
+        >
+          <Eraser size={14} />
+        </button>
       </div>
+
+      {/* Phase 17.62: 分组涨跌概览条（盯盘场景：整体强弱一眼可见） */}
+      {(() => {
+        const active = groups.find((g) => g.id === activeGroupId);
+        if (!active || active.items.length === 0) return null;
+        let up = 0;
+        let down = 0;
+        let flat = 0;
+        let sumPct = 0;
+        let counted = 0;
+        for (const item of active.items) {
+          const rt = priceFor(item.ticker);
+          const pct = rt?.changePercent;
+          if (pct == null) continue;
+          if (pct > 0) up += 1;
+          else if (pct < 0) down += 1;
+          else flat += 1;
+          sumPct += pct;
+          counted += 1;
+        }
+        const avg = counted > 0 ? sumPct / counted : 0;
+        return (
+          <div className="flex items-center gap-2 px-2 py-1 border-b border-[#2B2B43] text-[10px] tabular-nums flex-shrink-0">
+            <span className="text-[#787B86]">{active.name}</span>
+            <span className="text-[#F23645]">涨 {up}</span>
+            <span className="text-[#26A69A]">跌 {down}</span>
+            <span className="text-[#787B86]">平 {flat}</span>
+            <span className={avg > 0 ? "text-[#F23645]" : avg < 0 ? "text-[#26A69A]" : "text-[#787B86]"}>
+              均 {counted > 0 ? (avg > 0 ? "+" : "") + avg.toFixed(2) + "%" : "—"}
+            </span>
+            <button
+              onClick={() => setSortByPct((v) => !v)}
+              className={"ml-auto px-1 rounded " + (sortByPct ? "text-[#2962FF]" : "text-[#787B86] hover:text-[#D1D4DC]")}
+              title="按涨跌幅排序组内个股"
+            >
+              {sortByPct ? "已按涨跌幅排序" : "排序"}
+            </button>
+          </div>
+        );
+      })()}
 
       {/* Groups list */}
       <div className="flex-1 overflow-y-auto">
@@ -347,7 +444,18 @@ export default function WatchlistPanel({ onSelect, currentTicker }: Props) {
             {/* Ticker rows */}
             {!group.collapsed && (
               <>
-                {group.items.map((item) => (
+                {(sortByPct
+                  ? [...group.items].sort((a, b) => {
+                      // 按涨跌幅降序；无实时数据的排尾（保持原相对顺序）
+                      const pa = priceFor(a.ticker)?.changePercent;
+                      const pb = priceFor(b.ticker)?.changePercent;
+                      if (pa == null && pb == null) return 0;
+                      if (pa == null) return 1;
+                      if (pb == null) return -1;
+                      return pb - pa;
+                    })
+                  : group.items
+                ).map((item) => (
                   <TickerRow
                     key={item.ticker}
                     item={priceFor(item.ticker) ?? item}

@@ -9,8 +9,8 @@ This is the deep module's main class. It provides three methods:
 
 from __future__ import annotations
 
-import json
 import logging
+import re
 from typing import Any
 
 import pandas as pd
@@ -22,7 +22,6 @@ from .models import (
     FilterOperator,
     ScreenerResult,
     ScreenerTemplate,
-    SCREEN_FIELDS,
 )
 
 logger = logging.getLogger(__name__)
@@ -214,6 +213,160 @@ def _apply_filter(value: Any, f: Filter) -> bool:
     return False
 
 
+# ── NL query parsing (§13 #3 offline fallback) ───────────────────────────────
+#
+# 规则表驱动的离线解析器（HTTP 主路径为 LLM 结构化解析）。支持：
+# * 字段别名表（中/英）+ 比较词归一（前置「大于/超过/高于 → GT、不低于/至少 → GTE、
+#   小于/低于 → LT、不超过/至多 → LTE」；后置「以上 → GTE、以下/以内 → LTE」）
+# * 数值区间「a 到 b / a-b / between a and b」→ BETWEEN（自动 min/max）
+# * 单位换算：市值/流通市值 万亿/千亿/亿/千万/万 → 元
+# * 行业关键词（CONTAINS）与北向/外资意图；排序意图（按涨幅排序/市值最大/PE 最低…）
+
+_NL_NUM = r"(\d+(?:\.\d+)?)"
+_NL_SCALE_CAP = {"万亿": 1e12, "千亿": 1e11, "亿": 1e8, "千万": 1e7, "万": 1e4}
+
+# field → (别名 alternation, 数值单位换算表或 None)
+_NL_FIELD_RULES: list[tuple[str, str, dict[str, float] | None]] = [
+    ("pe_ratio", r"(?:pe|市盈率)", None),
+    ("pb_ratio", r"(?:pb|市净率)", None),
+    ("roe", r"(?:roe|净资产收益率)", None),
+    ("market_cap", r"(?:总市值|市值)", _NL_SCALE_CAP),
+    ("float_market_cap", r"流通市值", _NL_SCALE_CAP),
+    ("change_pct", r"(?:涨跌幅|涨幅|跌幅)", None),
+    ("turnover_rate", r"(?:换手率|换手)", None),
+    ("volume_ratio", r"(?:量比|vol_ratio)", None),
+    ("dividend_yield", r"(?:股息率|股息)", None),
+    ("profit_growth", r"(?:净利润?增长|利润增长|净利增长|增长)", None),
+    ("revenue_growth", r"(?:营收增长|营业收入增长)", None),
+    ("rsi_14", r"rsi\s*14|rsi", None),
+    ("price", r"(?:股价|价格)", None),
+]
+
+_NL_GT_WORDS = {"大于", "超过", "高于"}
+_NL_GTE_WORDS = {"大于等于", "不低于", "至少"}
+_NL_LT_WORDS = {"小于", "低于"}
+_NL_LTE_WORDS = {"小于等于", "不超过", "至多"}
+
+_NL_INDUSTRY_KEYWORDS = [
+    "半导体", "新能源", "人工智能", "白酒", "医药", "银行", "券商", "保险",
+    "地产", "煤炭", "钢铁", "有色", "电力", "军工", "汽车", "消费", "科技",
+    "金融",
+]
+
+_NL_SORT_RULES: list[tuple[str, str, bool]] = [
+    (r"按\s*(涨幅|市值|股息|换手率?|换手)\s*(?:降序|排序|从高到低|排行)", "change_pct", False),
+    (r"涨幅(?:最高|最大|排行|最多)|涨得最多", "change_pct", False),
+    (r"市值(?:最大|最高|排行)", "market_cap", False),
+    (r"(?:股息率?|股息)(?:最高|最大)", "dividend_yield", False),
+    (r"(?:pe|市盈率|估值)\s*最低", "pe_ratio", True),
+    (r"换手(?:率)?(?:最高|排行)|最活跃", "turnover_rate", False),
+]
+
+
+def _nl_scale(field: str | None, unit: str | None) -> float:
+    """单位 → 换算系数（市值类字段）；其余字段恒 1（% 剥离）。"""
+    if not unit:
+        return 1.0
+    if field in ("market_cap", "float_market_cap"):
+        return _NL_SCALE_CAP.get(unit, 1.0)
+    return 1.0
+
+
+def _nl_val(field: str | None, raw: str, unit: str | None) -> float:
+    return float(raw) * _nl_scale(field, unit)
+
+
+def parse_nl_query(query: str) -> tuple[list[Filter], tuple[str, bool] | None]:
+    """把自然语言选股查询解析为 (filters, 排序意图)。离线规则解析（LLM 回退）。"""
+    criteria: list[Filter] = []
+    q = query.lower()
+    seen: set[tuple[str, str]] = set()
+
+    def _append(field: str, op: FilterOperator, v: float, v2: float | None = None) -> None:
+        key = (field, op.value)
+        if key not in seen:
+            seen.add(key)
+            criteria.append(Filter(field, op, v, v2))
+
+    for field, alias, _scale in _NL_FIELD_RULES:
+        # 1) 区间：alias [在] num [单位] (到|至|-|~|—|和|与|and) num [单位]
+        m = re.search(
+            rf"{alias}\s*(?:在)?\s*{_NL_NUM}\s*(万亿|千亿|亿|千万|万)?\s*"
+            rf"(?:到|至|-|~|—|和|与|and)\s*{_NL_NUM}\s*(万亿|千亿|亿|千万|万)?",
+            q,
+        )
+        if m:
+            # 首数无单位时继承次数单位（「50-200亿」→ 两端均亿）
+            va = _nl_val(field, m.group(1), m.group(2) or m.group(4))
+            vb = _nl_val(field, m.group(3), m.group(4))
+            if va > vb:
+                va, vb = vb, va
+            _append(field, FilterOperator.BETWEEN, va, vb)
+            continue
+
+        # 2) 前置比较：alias 比较词 num [单位/%]
+        m = re.search(
+            rf"{alias}\s*((?:>=|≥|大于等于|不低于|至少|大于|超过|高于|>))\s*"
+            rf"{_NL_NUM}\s*(万亿|千亿|亿|千万|万|%)?",
+            q,
+        )
+        if m:
+            word = m.group(1)
+            op = FilterOperator.GTE if word in _NL_GTE_WORDS or word in (">=", "≥") else FilterOperator.GT
+            _append(field, op, _nl_val(field, m.group(2), (m.group(3) or "").replace("%", "")))
+            continue
+        m = re.search(
+            rf"{alias}\s*((?:<=|≤|小于等于|不超过|至多|小于|低于|<))\s*"
+            rf"{_NL_NUM}\s*(万亿|千亿|亿|千万|万|%)?",
+            q,
+        )
+        if m:
+            word = m.group(1)
+            op = FilterOperator.LTE if word in _NL_LTE_WORDS or word in ("<=", "≤") else FilterOperator.LT
+            _append(field, op, _nl_val(field, m.group(2), (m.group(3) or "").replace("%", "")))
+            continue
+
+        # 3) 后置比较：alias num [单位/%] 以上|以下|以内
+        m = re.search(
+            rf"{alias}\s*{_NL_NUM}\s*(万亿|千亿|亿|千万|万|%)?\s*(以上|以下|以内)",
+            q,
+        )
+        if m:
+            v = _nl_val(field, m.group(1), (m.group(2) or "").replace("%", ""))
+            op = FilterOperator.GTE if m.group(3) == "以上" else FilterOperator.LTE
+            _append(field, op, v)
+            continue
+
+    # 行业关键词（CONTAINS，取第一个命中）
+    for keyword in _NL_INDUSTRY_KEYWORDS:
+        if keyword in q:
+            _append("industry", FilterOperator.CONTAINS, keyword)
+            break
+
+    # 北向/外资意图
+    if "北向" in q or "外资" in q:
+        _append("northbound_flow", FilterOperator.GT, 0)
+
+    # 排序意图
+    sort_intent: tuple[str, bool] | None = None
+    for pat, sort_by, ascending in _NL_SORT_RULES:
+        if re.search(pat, q):
+            m = re.search(r"按\s*(涨幅|市值|股息|换手率?|换手)", q)
+            if m:
+                mapping = {
+                    "涨幅": "change_pct",
+                    "市值": "market_cap",
+                    "股息": "dividend_yield",
+                    "换手率": "turnover_rate",
+                    "换手": "turnover_rate",
+                }
+                sort_by = mapping.get(m.group(1), sort_by)
+            sort_intent = (sort_by, ascending)
+            break
+
+    return criteria, sort_intent
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # ScreenerEngine
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -305,9 +458,10 @@ class ScreenerEngine:
         query: str,
         limit: int = 50,
     ) -> list[ScreenerResult]:
-        """Screen stocks using natural language query (LLM-powered).
+        """Screen stocks using natural language query (offline rules + LLM fallback).
 
-        Parses the query into structured filters, then runs screen().
+        离线规则解析（``parse_nl_query``，§13 #3）：中文/ASCII 比较词、区间、单位、
+        行业关键词、排序意图；HTTP 主路径为 LLM 结构化解析，本方法为其离线回退。
 
         Args:
             query: Natural language query in Chinese/English.
@@ -316,10 +470,13 @@ class ScreenerEngine:
         Returns:
             List of ScreenerResult objects.
         """
-        criteria = self._parse_query_with_llm(query)
+        criteria, sort_intent = parse_nl_query(query)
         if not criteria:
             return []
-        return self.screen(criteria, limit=limit)
+        kwargs: dict[str, Any] = {}
+        if sort_intent:
+            kwargs["sort_by"], kwargs["ascending"] = sort_intent
+        return self.screen(criteria, limit=limit, **kwargs)
 
     def get_templates(self) -> list[ScreenerTemplate]:
         """Get all preset screening templates.
@@ -406,73 +563,9 @@ class ScreenerEngine:
         self._stock_pool = pool
 
     def _parse_query_with_llm(self, query: str) -> list[Filter]:
-        """Parse a natural language query into filter criteria using LLM.
+        """Parse a natural language query into filter criteria (offline rules).
 
-        This is a simplified parser that handles common Chinese patterns.
-        A full implementation would use the LLM client.
+        薄委托到模块级 :func:`parse_nl_query`（§13 #3 规则表离线解析）。
         """
-        criteria: list[Filter] = []
-        query_lower = query.lower()
-
-        # Parse common patterns
-        import re
-
-        # PE pattern: PE<20, 市盈率<20
-        pe_match = re.search(r"(?:pe|市盈率)\s*[<<=]\s*(\d+)", query_lower)
-        if pe_match:
-            criteria.append(Filter("pe_ratio", FilterOperator.LT, float(pe_match.group(1))))
-
-        # PB pattern: PB<3, 市净率<3
-        pb_match = re.search(r"(?:pb|市净率)\s*[<<=]\s*(\d+)", query_lower)
-        if pb_match:
-            criteria.append(Filter("pb_ratio", FilterOperator.LT, float(pb_match.group(1))))
-
-        # ROE pattern: ROE>15, 净资产收益率>15
-        roe_match = re.search(r"(?:roe|净资产收益率)\s*[>=>]\s*(\d+)", query_lower)
-        if roe_match:
-            criteria.append(Filter("roe", FilterOperator.GT, float(roe_match.group(1))))
-
-        # Market cap pattern: 市值>100亿
-        cap_match = re.search(r"市值\s*[>=>]\s*(\d+)\s*亿", query_lower)
-        if cap_match:
-            criteria.append(Filter("market_cap", FilterOperator.GT, float(cap_match.group(1)) * 100_000_000))
-
-        # Change pct pattern: 涨幅>5%
-        chg_match = re.search(r"涨幅?\s*[>=>]\s*(\d+)", query_lower)
-        if chg_match:
-            criteria.append(Filter("change_pct", FilterOperator.GT, float(chg_match.group(1))))
-
-        # Dividend pattern: 股息率>3%
-        div_match = re.search(r"股息率?\s*[>=>]\s*(\d+)", query_lower)
-        if div_match:
-            criteria.append(Filter("dividend_yield", FilterOperator.GT, float(div_match.group(1))))
-
-        # Growth pattern: 增长>20%
-        growth_match = re.search(r"增长\s*[>=>]\s*(\d+)", query_lower)
-        if growth_match:
-            criteria.append(Filter("profit_growth", FilterOperator.GT, float(growth_match.group(1))))
-
-        # RSI pattern: RSI<30
-        rsi_match = re.search(r"rsi\s*[<<=]\s*(\d+)", query_lower)
-        if rsi_match:
-            criteria.append(Filter("rsi_14", FilterOperator.LT, float(rsi_match.group(1))))
-
-        # Industry pattern: 消费, 科技, 金融, 医药
-        industry_keywords = {
-            "消费": "消费",
-            "科技": "科技",
-            "金融": "金融",
-            "医药": "医药",
-            "新能源": "新能源",
-            "半导体": "半导体",
-        }
-        for keyword, industry in industry_keywords.items():
-            if keyword in query_lower:
-                criteria.append(Filter("industry", FilterOperator.CONTAINS, industry))
-                break
-
-        # Northbound pattern: 北向, 外资
-        if "北向" in query_lower or "外资" in query_lower:
-            criteria.append(Filter("northbound_flow", FilterOperator.GT, 0))
-
+        criteria, _sort_intent = parse_nl_query(query)
         return criteria

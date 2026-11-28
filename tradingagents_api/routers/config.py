@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
 
 import yaml
 from fastapi import APIRouter, HTTPException
@@ -25,12 +24,12 @@ async def load_config():
         return {"config": None, "path": str(CONFIG_FILE)}
 
     try:
-        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+        with open(CONFIG_FILE, encoding="utf-8") as f:
             config = yaml.safe_load(f) or {}
         return {"config": config, "path": str(CONFIG_FILE)}
     except Exception as e:
         logger.error("Failed to load config: %s", e)
-        raise HTTPException(status_code=500, detail=f"Failed to load config: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to load config: {e}") from e
 
 
 @router.post("/api/config")
@@ -44,4 +43,4 @@ async def save_config(request: ConfigSaveRequest):
         return {"status": "ok", "path": str(CONFIG_FILE)}
     except Exception as e:
         logger.error("Failed to save config: %s", e)
-        raise HTTPException(status_code=500, detail=f"Failed to save config: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to save config: {e}") from e

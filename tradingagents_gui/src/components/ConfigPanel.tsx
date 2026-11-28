@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { Activity, Play, Users, RefreshCw, Plus, Trash2, Eye, EyeOff, BarChart3, RotateCcw, Sparkles, Briefcase } from "lucide-react";
 import { Card, Field } from "./ui";
 import { api } from "../lib/api";
+import { BACKEND_URL } from "../lib/backendUrl";
 import {
   ANALYST_OPTIONS,
   apiKeyEnvForProvider,
@@ -19,6 +20,14 @@ import {
 import { useConfigStore } from "../stores/useConfigStore";
 import { useAnalysisStore } from "../stores/useAnalysisStore";
 
+const backendPort = (() => {
+  try {
+    return new URL(BACKEND_URL).port || "8800";
+  } catch {
+    return "8800";
+  }
+})();
+
 interface Props {
   config: AnalysisConfig;
   onChange: (config: AnalysisConfig) => void;
@@ -26,6 +35,7 @@ interface Props {
   onMarketData: () => void;
   onScreener: () => void;
   onPortfolio: () => void;
+  onHotStocks: () => void;
 }
 
 // ── localStorage helpers ──────────────────────────────────────────────────────
@@ -204,6 +214,21 @@ function PlatformRow({
               placeholder="如 http://host:port/v1 (可选)"
             />
           </Field>
+          {platform.backend_url && (platform.backend_url.includes("/messages") || platform.backend_url.includes("/chat/completions")) && (
+            <div className="text-[11px] text-amber-400/90 pl-1">
+              ⚠️ 提示：代理 URL 请只填 Base URL（例如 https://api.ppio.com/openai/v1），不要包含末尾的 /messages 或 /chat/completions
+            </div>
+          )}
+          {platform.provider === "openai" && platform.backend_url && platform.backend_url.includes("/anthropic") && (
+            <div className="text-[11px] text-amber-400/90 pl-1">
+              ⚠️ 提示：当前提供商为 OpenAI，但代理 URL 包含 /anthropic。若使用派欧云等聚合平台，OpenAI 兼容地址应为 https://api.ppio.com/openai/v1
+            </div>
+          )}
+          {platform.provider === "anthropic" && platform.backend_url && platform.backend_url.includes("/openai") && (
+            <div className="text-[11px] text-amber-400/90 pl-1">
+              ⚠️ 提示：当前提供商为 Anthropic，但代理 URL 包含 /openai。若使用 Anthropic 协议，请确认代理地址是否应为 https://api.ppio.com/anthropic
+            </div>
+          )}
           <div className="flex justify-end pt-1">
             <button
               className="btn-secondary !px-2 !py-0.5 text-[10px]"
@@ -247,6 +272,7 @@ export default function ConfigPanel({
   const [platformLoading, setPlatformLoading] = useState<Record<string, boolean>>({});
   const [testing, setTesting] = useState(false);
   const [manualTesting, setManualTesting] = useState(false);
+  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const set = (patch: Partial<AnalysisConfig>) => onChange({ ...config, ...patch });
@@ -320,12 +346,54 @@ export default function ConfigPanel({
 
   const [tickerHistory, setTickerHistory] = useState<string[]>(getTickerHistory);
   const [showHistory, setShowHistory] = useState(false);
+  const [tickerError, setTickerError] = useState<string | null>(null);
 
   const handleTest = async () => {
     if (manualTesting) return;
     setManualTesting(true);
     setTesting(true);
-    await testConnection();
+    setTestResult(null);
+    const backendOk = await testConnection();
+
+    // Backend down: nothing else to probe.
+    if (!backendOk) {
+      setTestResult({ ok: false, message: `后端服务未响应（${BACKEND_URL}）` });
+      setTimeout(() => {
+        setTesting(false);
+        setManualTesting(false);
+      }, 800);
+      return;
+    }
+
+    // Backend up — also probe the configured LLM so expired keys / bad base
+    // URLs surface here instead of failing a full analysis run.
+    const quickPlatform = config.llm_platforms.find(
+      (p) => p.id === config.quick_model.platform_id,
+    );
+    if (quickPlatform && config.quick_model.model) {
+      try {
+        const r = await api.llmTest({
+          provider: quickPlatform.provider,
+          model: config.quick_model.model,
+          api_key: quickPlatform.api_key || null,
+          backend_url: quickPlatform.backend_url || null,
+        });
+        setTestResult({
+          ok: r.ok,
+          message: r.ok
+            ? `后端正常 · LLM 连接正常（${quickPlatform.name} / ${config.quick_model.model}）`
+            : `后端正常 · LLM 校验失败：${r.message}`,
+        });
+      } catch (e) {
+        setTestResult({
+          ok: false,
+          message: `后端正常 · LLM 校验异常：${e instanceof Error ? e.message : String(e)}`,
+        });
+      }
+    } else {
+      setTestResult({ ok: true, message: "后端正常（未配置快速模型，跳过 LLM 校验）" });
+    }
+
     // Keep the spinner visible briefly so the user sees feedback.
     setTimeout(() => {
       setTesting(false);
@@ -349,7 +417,7 @@ export default function ConfigPanel({
             多智能体协同 · 实时行情驱动
           </span>
           <h1 className="text-[30px] font-bold tracking-tight leading-tight">
-            <span className="gradient-text">TradingAgents</span>
+            <span className="gradient-text">BaiZeMarket</span>
           </h1>
           <p className="text-[13px] text-text-secondary mt-2 flex items-center gap-1.5 flex-wrap">
             <span>AI 驱动的多智能体股票分析</span>
@@ -365,16 +433,16 @@ export default function ConfigPanel({
         {!backendOnline && backendStatus === "connecting" && (
           <div className="mb-4 rounded-lg border border-blue-400/30 bg-blue-400/10 px-4 py-3 text-[12px] text-blue-300 leading-relaxed flex items-center gap-2">
             <span className="inline-block w-4 h-4 border-2 border-blue-300 border-t-transparent rounded-full animate-spin shrink-0" />
-            正在连接后端服务（127.0.0.1:8420）…如果后端刚启动，请稍候。
+            正在连接后端服务（{BACKEND_URL}）…如果后端刚启动，请稍候。
           </div>
         )}
 
         {!backendOnline && backendStatus === "failed" && (
           <div className="mb-4 rounded-lg border border-warn/30 bg-warn/15 px-4 py-3 text-[12px] text-warn leading-relaxed">
-            ⚠️ 后端服务未响应（127.0.0.1:8420）。请先运行{" "}
+            ⚠️ 后端服务未响应（{BACKEND_URL}）。请先运行{" "}
             <code className="font-mono">python start_gui.py</code>{" "}
             启动后端，或在项目目录执行{" "}
-            <code className="font-mono">python -m granian --interface asgi --host 127.0.0.1 --port 8420 tradingagents_api.server:app</code>
+            <code className="font-mono">python -m granian --interface asgi --host 127.0.0.1 --port {backendPort} tradingagents_api.server:app</code>
             ，然后点击「测试连接」确认。当前「开始分析」已禁用。
           </div>
         )}
@@ -625,6 +693,17 @@ export default function ConfigPanel({
             />
           </button>
 
+          {testResult && (
+            <div
+              className={`w-full text-[11px] mt-2 flex items-start gap-1.5 ${
+                testResult.ok ? "text-up" : "text-down"
+              }`}
+            >
+              <span className="shrink-0">{testResult.ok ? "✓" : "✗"}</span>
+              <span className="break-all">{testResult.message}</span>
+            </div>
+          )}
+
           <button
             className="btn-ghost"
             onClick={onMarketData}
@@ -657,6 +736,11 @@ export default function ConfigPanel({
             disabled={!backendOnline}
             title={backendOnline ? "" : "后端未运行，请先启动后端"}
             onClick={() => {
+              if (!config.ticker.trim()) {
+                setTickerError("请输入股票代码后再开始分析");
+                return;
+              }
+              setTickerError(null);
               addTickerToHistory(config.ticker);
               setTickerHistory(getTickerHistory());
               onAnalyze();
@@ -672,6 +756,11 @@ export default function ConfigPanel({
               disabled={!backendOnline}
               title={`从断点恢复（已完成步骤 ${checkpointInfo.step}）`}
               onClick={() => {
+                if (!config.ticker.trim()) {
+                  setTickerError("请输入股票代码后再继续分析");
+                  return;
+                }
+                setTickerError(null);
                 addTickerToHistory(config.ticker);
                 setTickerHistory(getTickerHistory());
                 onAnalyze(true);
@@ -680,6 +769,10 @@ export default function ConfigPanel({
               <RotateCcw size={14} />
               继续分析
             </button>
+          )}
+
+          {tickerError && (
+            <div className="w-full text-xs text-down mt-2">{tickerError}</div>
           )}
         </div>
       </div>

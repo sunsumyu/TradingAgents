@@ -9,7 +9,8 @@ corrects '60073X' → '600733' before any data lookup.
 """
 
 import pytest
-from tradingagents.markets.detector import detect_market_type, _try_fix_astock_ticker
+
+from tradingagents.markets.detector import _try_fix_astock_ticker, detect_market_type
 
 
 class TestNearMissRouting:

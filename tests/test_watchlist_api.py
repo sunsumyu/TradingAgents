@@ -5,9 +5,9 @@ newer-wins-by-updated_at and explicit tombstone deletions, then returns
 the merged full state (one idempotent round-trip for the GUI).
 """
 
-import pytest
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tradingagents_api import watchlist as watchlist_service

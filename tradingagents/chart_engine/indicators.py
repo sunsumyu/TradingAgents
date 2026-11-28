@@ -14,14 +14,12 @@ The indicator library follows TDX (通达信) naming conventions where possible.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
 import numpy as np
 import pandas as pd
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Data classes
@@ -259,6 +257,34 @@ INDICATOR_LIBRARY: dict[str, IndicatorDef] = {
         params={"period": 20},
         param_ranges={"period": (2, 100)},
         description="成交量移动平均线",
+    ),
+    "BBI": IndicatorDef(
+        name="多空指标",
+        category="overlay",
+        params={},
+        param_ranges={},
+        description="BBI 多空指标 (MA3/6/12/24 均值)",
+    ),
+    "DKX": IndicatorDef(
+        name="多空线",
+        category="oscillator",
+        params={"period": 10},
+        param_ranges={"period": (2, 60)},
+        description="DKX 多空线 + MA 平滑",
+    ),
+    "PSY": IndicatorDef(
+        name="心理线",
+        category="oscillator",
+        params={"period": 12},
+        param_ranges={"period": (2, 60)},
+        description="PSY 心理线 (N 日上涨天数占比 %)",
+    ),
+    "TD9": IndicatorDef(
+        name="神奇九转",
+        category="oscillator",
+        params={},
+        param_ranges={},
+        description="TD 九转买卖结构计数 (1-9，与 4 日前收盘比较)",
     ),
 }
 
@@ -506,15 +532,15 @@ def _compute_asi(df: pd.DataFrame, period: int) -> dict[str, list]:
     """Simplified ASI (Accumulation Swing Index)."""
     o = df["open"].values
     h = df["high"].values
-    l = df["low"].values
+    low = df["low"].values
     c = df["close"].values
     n = len(c)
     si = np.zeros(n)
 
     for i in range(1, n):
         r1 = abs(h[i] - c[i - 1])
-        r2 = abs(l[i] - c[i - 1])
-        r3 = abs(h[i] - l[i])
+        r2 = abs(low[i] - c[i - 1])
+        r3 = abs(h[i] - low[i])
         r4 = abs(c[i - 1] - o[i - 1])
 
         if r1 >= r2 and r1 >= r3:
@@ -593,6 +619,65 @@ def _compute_mv(df: pd.DataFrame, period: int) -> dict[str, list]:
     return {"mv": mv.tolist()}
 
 
+def _compute_bbi(df: pd.DataFrame) -> dict[str, list]:
+    """BBI 多空指标 = (MA3 + MA6 + MA12 + MA24) / 4 (TDX 标准)."""
+    c = df["close"]
+    bbi = (
+        c.rolling(3).mean()
+        + c.rolling(6).mean()
+        + c.rolling(12).mean()
+        + c.rolling(24).mean()
+    ) / 4
+    return {"bbi": bbi.tolist()}
+
+
+def _compute_dkx(df: pd.DataFrame, period: int = 10) -> dict[str, list]:
+    """DKX 多空线：MID=(3C+L+O+H)/6，DKX 为 MID 的 20 期加权平均（权重 20..1，和 210）."""
+    mid = (3 * df["close"] + df["low"] + df["open"] + df["high"]) / 6
+    weights = np.array(range(20, 0, -1), dtype=float)  # 20..1
+    dkx = mid.rolling(20).apply(lambda w: float(np.dot(w, weights)) / 210.0, raw=True)
+    madkx = dkx.rolling(period).mean()
+    return {"dkx": dkx.tolist(), "madkx": madkx.tolist()}
+
+
+def _compute_psy(df: pd.DataFrame, period: int = 12) -> dict[str, list]:
+    """PSY 心理线 = N 日内上涨天数占比 ×100."""
+    up = (df["close"] > df["close"].shift(1)).astype(float)
+    psy = up.rolling(period).mean() * 100
+    return {"psy": psy.tolist()}
+
+
+def _compute_td9(df: pd.DataFrame) -> dict[str, list]:
+    """神奇九转（TD Sequential 简化版）：与 4 日前收盘比较的连续结构计数.
+
+    买入结构：close < close[4日前] 连续计数，计满 9 → 低九（超卖转折）；
+    卖出结构：close > close[4日前] 连续计数，计满 9 → 高九。
+    完成九转后重新从 1 计数。
+    """
+    c = df["close"].tolist()
+    n = len(c)
+    buy: list[float | None] = [None] * n
+    sell: list[float | None] = [None] * n
+    b_cnt = 0
+    s_cnt = 0
+    for i in range(4, n):
+        if c[i] < c[i - 4]:
+            b_cnt += 1
+            buy[i] = float(b_cnt) if b_cnt <= 9 else None
+            if b_cnt == 9:
+                b_cnt = 0
+        else:
+            b_cnt = 0
+        if c[i] > c[i - 4]:
+            s_cnt += 1
+            sell[i] = float(s_cnt) if s_cnt <= 9 else None
+            if s_cnt == 9:
+                s_cnt = 0
+        else:
+            s_cnt = 0
+    return {"td_buy": buy, "td_sell": sell}
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # Computation dispatcher
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -623,6 +708,10 @@ _COMPUTE_FN: dict[str, callable] = {
     "OBV": lambda df, p: _compute_obv(df),
     "VWAP": lambda df, p: _compute_vwap(df),
     "MV": lambda df, p: _compute_mv(df, **p),
+    "BBI": lambda df, p: _compute_bbi(df),
+    "DKX": lambda df, p: _compute_dkx(df, **p),
+    "PSY": lambda df, p: _compute_psy(df, **p),
+    "TD9": lambda df, p: _compute_td9(df),
 }
 
 
@@ -663,7 +752,7 @@ def _detect_rsi_signals(data: dict[str, list]) -> list[Signal]:
     """Detect RSI overbought/oversold signals."""
     signals = []
     rsi = data.get("rsi", [])
-    for i, val in enumerate(rsi):
+    for _i, val in enumerate(rsi):
         if val is None:
             continue
         if val < 30:
@@ -727,13 +816,33 @@ def _detect_boll_signals(
             signals.append(Signal(
                 type=SignalType.BUY,
                 strength=55,
-                reason=f"价格触及布林下轨",
+                reason="价格触及布林下轨",
             ))
         elif close[i] >= upper[i]:
             signals.append(Signal(
                 type=SignalType.SELL,
                 strength=55,
-                reason=f"价格触及布林上轨",
+                reason="价格触及布林上轨",
+            ))
+    return signals
+
+
+def _detect_td9_signals(data: dict[str, list]) -> list[Signal]:
+    """Detect TD9 completed buy/sell setups (count reaches 9)."""
+    signals: list[Signal] = []
+    for _i, v in enumerate(data.get("td_buy", [])):
+        if v == 9:
+            signals.append(Signal(
+                type=SignalType.BUY,
+                strength=65,
+                reason="神奇九转：买入结构 9 完成（低九）",
+            ))
+    for _i, v in enumerate(data.get("td_sell", [])):
+        if v == 9:
+            signals.append(Signal(
+                type=SignalType.SELL,
+                strength=65,
+                reason="神奇九转：卖出结构 9 完成（高九）",
             ))
     return signals
 
@@ -742,6 +851,7 @@ _SIGNAL_DETECTORS: dict[str, callable] = {
     "MACD": _detect_macd_signals,
     "RSI": _detect_rsi_signals,
     "KDJ": _detect_kdj_signals,
+    "TD9": _detect_td9_signals,
 }
 
 

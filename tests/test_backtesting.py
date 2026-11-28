@@ -6,16 +6,13 @@ requiring akquant to be installed (mocks the Rust core).
 
 from __future__ import annotations
 
-import copy
 import unittest
-from unittest import mock
 
 import pytest
 
 from tradingagents.backtesting.engine import BacktestEngine, BacktestResult
-from tradingagents.backtesting.strategy import AgentDecisionStrategy, create_strategy_class
 from tradingagents.backtesting.report import generate_backtest_report
-
+from tradingagents.backtesting.strategy import AgentDecisionStrategy, create_strategy_class
 
 # ---------------------------------------------------------------------------
 # akquant-shaped result fakes (mirror the installed akquant public surface:
@@ -314,7 +311,7 @@ class TestCreateStrategyClass(unittest.TestCase):
 
     def _akquant_available(self):
         try:
-            import akquant
+            import akquant  # noqa: F401 — availability probe
             return True
         except ImportError:
             return False

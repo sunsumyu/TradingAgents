@@ -13,8 +13,8 @@
  */
 
 import type { PriceAlert } from "./types";
+import { BACKEND_URL as BASE_URL } from "./backendUrl";
 
-const BASE_URL = "http://127.0.0.1:8420";
 const TOMBSTONES_KEY = "tradingagents_alert_tombstones";
 
 // ── Server-facing types ──────────────────────────────────────────────────────
@@ -161,6 +161,58 @@ export async function syncAlerts(
     if (!resp.ok) return null;
     const data = (await resp.json()) as { alerts: ServerAlert[] };
     return data.alerts ?? [];
+  } catch {
+    return null; // offline / backend down - local-first continues
+  }
+}
+
+/** Server-only condition kinds: evaluated by the backend check loop, not the
+ *  local price watcher (price above/below stay local to avoid double-fire). */
+export function isServerOnlyCondition(condition: string): boolean {
+  return condition !== "above" && condition !== "below";
+}
+
+/** Human-readable notification text for a server-triggered alert. */
+export function describeServerAlert(a: ServerAlert): { title: string; body: string } {
+  const name = a.message || a.ticker;
+  switch (a.condition) {
+    case "volume_above":
+      return { title: `成交量预警 - ${a.ticker}`, body: `${name} 成交量已达预警阈值 ${a.threshold}` };
+    case "indicator_above":
+      return { title: `指标预警 - ${a.ticker}`, body: `${name} ${a.indicator ?? "指标"} 已升至 ${a.threshold} 上方` };
+    case "indicator_below":
+      return { title: `指标预警 - ${a.ticker}`, body: `${name} ${a.indicator ?? "指标"} 已降至 ${a.threshold} 下方` };
+    case "cross_above":
+      return { title: `上穿信号 - ${a.ticker}`, body: `${name} 价格上穿 ${a.indicator ?? "指标线"}` };
+    case "cross_below":
+      return { title: `下穿信号 - ${a.ticker}`, body: `${name} 价格下穿 ${a.indicator ?? "指标线"}` };
+    default:
+      return { title: `预警触发 - ${a.ticker}`, body: `${name} ${a.condition} ${a.threshold}` };
+  }
+}
+
+export interface ServerCheckResult {
+  triggered: ServerAlert[];
+  unevaluated: string[];
+}
+
+/** POST /api/alerts/check - backend evaluates ALL armed alert kinds for one ticker.
+ *  The server auto-computes indicator readings for armed indicator/cross alerts,
+ *  so volume/indicator/cross conditions need nothing from the caller. */
+export async function checkServerAlerts(
+  ticker: string,
+  price: number,
+  volume: number,
+): Promise<ServerCheckResult | null> {
+  try {
+    const resp = await fetch(`${BASE_URL}/api/alerts/check`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ticker, price, volume: volume ?? 0 }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!resp.ok) return null;
+    return (await resp.json()) as ServerCheckResult;
   } catch {
     return null; // offline / backend down - local-first continues
   }

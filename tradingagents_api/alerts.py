@@ -17,7 +17,6 @@ import sqlite3
 import time
 import uuid
 from pathlib import Path
-from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -329,6 +328,81 @@ def get_alert_history(alert_id: str) -> list[AlertEvent]:
         ]
     finally:
         conn.close()
+
+
+# ── Auto indicator evaluation (Phase 17.02, §13 #2 closure) ──────────────────
+#
+# The GUI's check loop passes only price/volume; indicator and cross
+# conditions need current indicator readings, which the server now
+# computes itself from daily OHLCV so the check endpoint is self-sufficient.
+
+# Main-line series per indicator key (chart_engine output names).
+_MAIN_LINE_KEY: dict[str, str] = {
+    "RSI": "rsi", "MACD": "dif", "KDJ": "k", "WR": "wr", "CCI": "cci",
+    "TRIX": "trix", "SAR": "sar", "MA": "ma", "EMA": "ema", "BOLL": "mid",
+    "DMI": "plus_di", "ROC": "roc", "MTM": "mtm", "BIAS": "bias", "ATR": "atr",
+}
+
+_INDICATOR_CONDITIONS = (
+    "indicator_above", "indicator_below", "cross_above", "cross_below",
+)
+
+
+def get_armed_indicator_keys(ticker: str) -> set[str]:
+    """Distinct indicator keys of armed indicator/cross alerts for *ticker*."""
+    conn = _connect()
+    try:
+        placeholders = ",".join("?" for _ in _INDICATOR_CONDITIONS)
+        rows = conn.execute(
+            "SELECT DISTINCT indicator FROM alerts WHERE ticker = ?"
+            f" AND enabled = 1 AND triggered = 0 AND condition IN ({placeholders})",
+            (ticker, *_INDICATOR_CONDITIONS),
+        ).fetchall()
+        return {r["indicator"] for r in rows if r["indicator"]}
+    finally:
+        conn.close()
+
+
+def auto_indicator_values(ticker: str, indicators: set[str]) -> dict[str, float]:
+    """Latest main-line values of *indicators* computed from daily OHLCV.
+
+    Uses the chart engine on ~400 calendar days of daily bars; per-indicator
+    main-line extraction (RSI→rsi, MACD→dif, KDJ→k, …; unknown keys fall back
+    to the first series). Any failure degrades to an empty mapping — alerts
+    then stay armed and surface as ``unevaluated`` (explicit, not silent).
+    """
+    if not indicators:
+        return {}
+    try:
+        import pandas as pd
+
+        from tradingagents.chart_engine import ChartEngine
+        from tradingagents.data_center import DataCenter
+
+        end = pd.Timestamp.now().strftime("%Y-%m-%d")
+        start = (pd.Timestamp.now() - pd.Timedelta(days=400)).strftime("%Y-%m-%d")
+        df = DataCenter().get_ohlcv(ticker, "1D", start, end)
+        if df is None or df.empty or len(df) < 2:
+            return {}
+        engine = ChartEngine()
+        values: dict[str, float] = {}
+        for ind in indicators:
+            try:
+                result = engine.compute_indicator(df, ind.upper(), None)
+                data = result.data or {}
+                key = _MAIN_LINE_KEY.get(ind.upper())
+                series = data.get(key) if key else None
+                if series is None and data:
+                    series = next(iter(data.values()))
+                vals = [v for v in (series or []) if v is not None]
+                if vals:
+                    values[ind] = float(vals[-1])
+            except Exception:  # noqa: BLE001 — single indicator failure skips it
+                logger.warning("auto indicator %s failed for %s", ind, ticker, exc_info=True)
+        return values
+    except Exception:  # noqa: BLE001 — data fetch failure degrades to empty
+        logger.warning("auto indicator values unavailable for %s", ticker, exc_info=True)
+        return {}
 
 
 def check_alerts(

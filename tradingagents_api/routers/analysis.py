@@ -5,14 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import date as _date
-from datetime import datetime
+from datetime import date as _date, datetime
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from starlette.responses import StreamingResponse
 
-from ..runner import get_task, start_analysis
+from ..runner import IdempotencyConflictError, TooManyTasksError, get_task, submit_analysis
 from ..schemas import AnalyzeRequest, AnalyzeResponse
 
 router = APIRouter()
@@ -20,14 +19,30 @@ logger = logging.getLogger(__name__)
 
 
 @router.post("/api/analyze", response_model=AnalyzeResponse)
-async def start_analyze(request: AnalyzeRequest):
-    """Start a new analysis task and return its ID immediately."""
+async def start_analyze(
+    request: AnalyzeRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=128),
+):
+    """Start a new analysis task and return its ID immediately.
+
+    Idempotent: a repeated ``Idempotency-Key`` (or an identical request that
+    is still running) returns the existing task with ``status="existing"``.
+    Returns 429 when too many analyses are active.
+    """
     try:
-        task_id = start_analysis(request)
-        return AnalyzeResponse(task_id=task_id, status="started")
+        task_id, created = submit_analysis(request, idempotency_key)
+        return AnalyzeResponse(task_id=task_id, status="started" if created else "existing")
+    except TooManyTasksError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail=f"分析任务过多，请稍后再试 ({exc})",
+            headers={"Retry-After": "30"},
+        ) from exc
+    except IdempotencyConflictError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         logger.error("Failed to start analysis: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to start analysis: {exc}")
+        raise HTTPException(status_code=500, detail=f"Failed to start analysis: {exc}") from exc
 
 
 @router.get("/api/analyze/{task_id}/stream")
@@ -79,10 +94,10 @@ async def stream_progress(task_id: str):
                 break
 
             if current_status == "error":
-                yield (
-                    f"event: error\ndata: "
-                    f"{json.dumps({'message': current_error or 'Unknown error'})}\n\n"
-                )
+                err_payload = json.dumps({'message': current_error or 'Unknown error'})
+                yield f"event: task_error\ndata: {err_payload}\n\n"
+                yield f"event: error\ndata: {err_payload}\n\n"
+                await asyncio.sleep(0.1)
                 break
 
             await asyncio.sleep(0.5)
