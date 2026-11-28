@@ -41,9 +41,9 @@
 - 避免并发访问导致的崩溃
 - 但仍然依赖单进程模型
 
-### 3. 看门狗进程
-- 独立进程监控导入器健康状态
-- 自动重启崩溃的导入器
+### 3. 守护进程 (Supervisor)
+- 独立进程监控导入器与快照采集器健康状态
+- 自动重启崩溃的子进程
 - 限制重启频率，避免重启循环
 
 ## 长期架构方案
@@ -164,7 +164,7 @@
 
 ## 当前状态
 
-- 看门狗已部署：`watchdog.py`
+- 守护进程已部署：`supervisor.py`（统一管理 `baostock_importer` 与 `snapshot_recorder`）
 - 任务队列原型：`queue_importer.py`（待完善）
 - 导入器已修复超时崩溃问题
 - 状态重建功能可用
@@ -175,8 +175,8 @@
 # 查看导入器状态
 tail -f baostock_import.log
 
-# 查看看门狗状态
-tail -f watchdog.log
+# 查看守护进程状态
+tail -f supervisor.log
 
 # 查看 PG 任务状态
 python -c "
@@ -184,8 +184,8 @@ import psycopg2
 # ... 查询 import_tasks 表
 "
 
-# 手动重启
-python -u tradingagents/dataflows/a_stock/watchdog.py
+# 启动守护进程
+python -m tradingagents.dataflows.a_stock.supervisor
 ```
 
 ## 总结

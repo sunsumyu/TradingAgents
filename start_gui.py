@@ -23,7 +23,8 @@ ROOT = Path(__file__).resolve().parent
 # ── Python discovery ──────────────────────────────────────────────────────────
 # `python` may not be on PATH in the user's shell; probe common locations.
 _PY_CANDIDATES = [
-    r"G:\Hermes\hermes-agent\venv\Scripts\python.exe",  # project venv
+    str(ROOT / ".venv" / "Scripts" / "python.exe"),  # project venv (uv-managed)
+    r"G:\Hermes\hermes-agent\venv\Scripts\python.exe",  # external fallback venv
     sys.executable,  # the interpreter running this script
     "python",
     "python3",
@@ -353,7 +354,7 @@ def main():
         else:
             print("Backend is still running but not accepting connections.")
         print("Try running manually:")
-        print("  python -m granian --interface asgi --host 127.0.0.1 --port 8420 tradingagents_api.server:app")
+        print(f"  python -m granian --interface asgi --host 127.0.0.1 --port {BACKEND_PORT} tradingagents_api.server:app")
         cleanup()
         sys.exit(1)
     print("Backend is ready!")

@@ -27,6 +27,23 @@
 
 ---
 
+# ⭐ 本仓库是什么（先读这里）
+
+本仓库在 [TauricResearch/TradingAgents](https://github.com/TauricResearch/TradingAgents)（多智能体 LLM 金融交易研究框架，下文英文 README 介绍的就是它）基础上，深度定制为一个 **A 股研究/看盘平台**：融合终端看盘（K 线、指标、画线、选股、预警、模拟组合）与多智能体 LLM 研究辩论及交易回测，数据中心对标东方财富（145 个 feature / 143 结构化），交互层参考通达信。
+
+- **一键启动**：`python start_gui.py`（自动探测 Python → 起后端 FastAPI → 构建前端 → 启动 Tauri 桌面壳）
+- **领域词汇表**：[`CONTEXT.md`](CONTEXT.md)
+- **开发文档**（环境/数据流/模块/测试/踩坑）：[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)
+- **功能全景**（按引擎分组，145 feature）：[`docs/FEATURES.md`](docs/FEATURES.md)
+- **交付流水**（Phase 10 → 17.x 逐批记录）：[`docs/DELIVERY_LOG.md`](docs/DELIVERY_LOG.md)
+- **数据导入器架构**：[`docs/IMPORTER_ARCHITECTURE.md`](docs/IMPORTER_ARCHITECTURE.md)
+- 布局：后端 `tradingagents_api/`（FastAPI，18 router）+ 数据层 `tradingagents/dataflows/`（东财直连为主，akshare/腾讯/新浪/BaoStock/TDX 兜底）+ 前端 `tradingagents_gui/`（Tauri 2 + React 18）+ 研究核心 `tradingagents/`（上游多智能体框架，保留完整）
+- 存储：PostgreSQL（缓存 + 永久归档）/ TDengine（分钟级时序）/ SQLite（应用态）
+
+> 下面的英文内容为上游框架原始 README，其安装/CLI 说明对核心研究链路依然有效；A 股平台部分以上方文档为准。
+
+---
+
 # TradingAgents: Multi-Agents LLM Financial Trading Framework
 
 ## News
