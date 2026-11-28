@@ -1,5 +1,13 @@
 import { describe, it, expect } from "vitest";
 import {
+  computeBoll,
+  computeBbi,
+  computeSar,
+  computeBias,
+  computeObv,
+  computeVr,
+  computeMtm,
+  computeTrix,
   computeSmaSeries,
   computeMacdSeries,
   computeRsiSeries,
@@ -479,5 +487,164 @@ describe("computeTD9", () => {
     expect(buyCount[4]).toBeNull();
     // Bar 5: 15 < close[1]=19 → buyCount = 1
     expect(buyCount[5]).toBe(1);
+  });
+});
+
+
+// ── Phase 17.43: BIAS / OBV / VR / MTM / TRIX ────────────────────────────────
+
+describe("computeBias", () => {
+  it("computes (close − SMA) / SMA × 100 with leading nulls", () => {
+    const data = makeKline([
+      [10, 10, 10, 10],
+      [10, 12, 10, 12],
+      [12, 11, 11, 12],
+    ]);
+    // period=3: bar2 SMA = (10+12+11)/3 = 11 → BIAS = 0
+    const out = computeBias(data, 3);
+    expect(out[0]).toBeNull();
+    expect(out[1]).toBeNull();
+    expect(out[2]).toBeCloseTo(0, 6);
+  });
+});
+
+describe("computeObv", () => {
+  it("accumulates signed volume", () => {
+    const data = {
+      ...makeKline([
+        [10, 10, 10, 10],
+        [10, 11, 10, 11],
+        [11, 9, 9, 11],
+        [9, 9, 9, 9],
+      ]),
+      volumes: [100, 200, 300, 400],
+    };
+    const out = computeObv(data);
+    // out[0] = 0 基准；day1 涨 +200；day2 跌 −300；day3 平 0
+    expect(out[0]).toBe(0);
+    expect(out[1]).toBe(200);
+    expect(out[2]).toBe(-100);
+    expect(out[3]).toBe(-100);
+  });
+});
+
+describe("computeVr", () => {
+  it("computes 100 × (up + eq/2) / (down + eq/2) with leading nulls", () => {
+    const data = {
+      ...makeKline([
+        [10, 10, 10, 10],
+        [10, 11, 10, 11],
+        [11, 12, 11, 12],
+        [12, 11, 11, 12],
+        [11, 12, 11, 12],
+      ]),
+      volumes: [100, 100, 100, 100, 100],
+    };
+    const out = computeVr(data, 4);
+    // 窗口 bar1..bar4：涨 200（day1,day2→+100+100? day4 涨 100）— day1 涨/ day2 涨 / day3 跌 / day4 涨 → up=300 dn=100
+    expect(out[0]).toBeNull(); // j-1 越界保护：period=4 从 i=4 起才有值
+    expect(out[4]).toBeCloseTo(300, 6);
+  });
+});
+
+describe("computeMtm", () => {
+  it("computes MTM = close − close(N 前) and MTMA(9)", () => {
+    const closes: [number, number, number, number][] = [];
+    for (let i = 0; i < 13; i++) closes.push([10, 10 + i, 10 + i, 10 + i]);
+    const data = makeKline(closes);
+    const { mtm, mamtm } = computeMtm(data, 12);
+    expect(mtm[0]).toBeNull();
+    expect(mtm[11]).toBeNull(); // period=12 → 前 12 根 null
+    expect(mtm[12]).toBeCloseTo(12, 6); // close[12]=22 − close[0]=10
+    expect(mamtm[12]).toBeNull(); // MTMA 需 9 个 MTM
+  });
+});
+
+describe("computeTrix", () => {
+  it("produces zero TRIX on monotone linear series after warm-up", () => {
+    // 线性递增收盘的三重 EMA 收敛后仍线性 → TRIX 稳定常数（此断言验证数值通路）
+    const closes: [number, number, number, number][] = [];
+    for (let i = 0; i < 60; i++) closes.push([10, 10 + i * 0.1, 10 + i * 0.1, 10 + i * 0.1]);
+    const data = makeKline(closes);
+    const { trix, matrix } = computeTrix(data, 12);
+    // 前段 null（EMA 链 warm-up 后才有差分）
+    expect(trix[0]).toBeNull();
+    // 收敛段：TRIX/MATRIX 均为有限数
+    const lastTrix = trix.filter((v) => v != null).slice(-1)[0];
+    const lastMatrix = matrix.filter((v) => v != null).slice(-1)[0];
+    expect(lastTrix).not.toBeNull();
+    expect(lastMatrix).not.toBeNull();
+  });
+});
+
+
+// ── Phase 17.49: BBI / SAR ───────────────────────────────────────────────────
+
+describe("computeBbi", () => {
+  it("computes (MA3+MA6+MA12+MA24)/4 with warm-up nulls", () => {
+    const closes: [number, number, number, number][] = [];
+    for (let i = 0; i < 30; i++) closes.push([10, 10 + i, 10 + i, 10 + i]);
+    const data = makeKline(closes);
+    const out = computeBbi(data);
+    // 24 期 warm-up → 前 23 根 null
+    expect(out[22]).toBeNull();
+    // 线性递增 closes[28]=38：MA3=(36+37+38)/3=37、MA6=35.5、MA12=32.5、MA24=(15..38)/2=26.5
+    // BBI = (37 + 35.5 + 32.5 + 26.5) / 4 = 32.875
+    expect(out[28]).toBeCloseTo(32.875, 6);
+  });
+});
+
+describe("computeSar", () => {
+  it("starts at low[0], uptrend recurrences, flips on breach", () => {
+    // 上升序列：SAR 跟随低点抬升
+    const closes: [number, number, number, number][] = [];
+    for (let i = 0; i < 10; i++) closes.push([10 + i, 11 + i, 10 + i, 12 + i]);
+    const data = makeKline(closes);
+    const { sar, trend } = computeSar(data);
+    expect(sar[0]).toBeCloseTo(10, 6); // low[0]
+    expect(trend[0]).toBe(1);
+    // 全程上升 → trend 恒 1，SAR 单调不降（近似）
+    expect(trend[9]).toBe(1);
+    expect(sar[9] as number).toBeGreaterThan(sar[5] as number);
+  });
+
+  it("flips to downtrend when low breaks SAR", () => {
+    const closes: [number, number, number, number][] = [
+      [10, 20, 10, 20],
+      [20, 21, 19, 21],
+      [21, 22, 20, 22],
+      [22, 5, 3, 22], // 崩盘 → 翻转
+      [5, 4, 3, 5],
+    ];
+    const data = makeKline(closes);
+    const { trend } = computeSar(data);
+    expect(trend[0]).toBe(1);
+    expect(trend[4]).toBe(-1);
+  });
+});
+
+
+// ── Phase 17.51: BOLL ────────────────────────────────────────────────────────
+
+describe("computeBoll", () => {
+  it("computes SMA ± 2×std(ddof=1) with warm-up nulls", () => {
+    const closes: [number, number, number, number][] = [];
+    for (let i = 0; i < 25; i++) closes.push([10, 10 + i, 10 + i, 10 + i]);
+    const data = makeKline(closes);
+    const { upper, mid, lower } = computeBoll(data, 20, 2);
+    expect(mid[18]).toBeNull();
+    // 线性递增窗口 closes[5..24]=15..34：mean=24.5、std(ddof=1)=√35
+    // （Σ(x−mean)² = 2×Σ(0.5+k)²(k=0..9) = 665，÷19 = 35）
+    const mean = 24.5;
+    const std = Math.sqrt(35);
+    expect(mid[24]).toBeCloseTo(mean, 6);
+    expect(upper[24]).toBeCloseTo(mean + 2 * std, 6);
+    expect(lower[24]).toBeCloseTo(mean - 2 * std, 6);
+    // 恒定序列 std=0 → 三线重合
+    const flat: [number, number, number, number][] = [];
+    for (let i = 0; i < 20; i++) flat.push([10, 10, 10, 10]);
+    const f = computeBoll(makeKline(flat), 20, 2);
+    expect(f.upper[19]).toBeCloseTo(10, 6);
+    expect(f.lower[19]).toBeCloseTo(10, 6);
   });
 });

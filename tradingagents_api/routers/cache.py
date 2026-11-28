@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query
+from starlette.concurrency import run_in_threadpool
 
 from tradingagents.cache import get_cache, clear_cache, _CACHE_DIR
 from tradingagents.cache.manager import _get_pg_pool
@@ -17,6 +18,15 @@ from ..schemas import CacheClearRequest
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
+# data_history is a large append-only archive; a full-table aggregate can run
+# for minutes. Cap every query so a slow scan fails fast instead of hanging the
+# request (and, before the threadpool offload below, the whole event loop).
+_STATEMENT_TIMEOUT_MS = 30_000
+
+
+def _is_statement_timeout(exc: Exception) -> bool:
+    return "statement timeout" in str(exc).lower() or "canceling statement" in str(exc).lower()
+
 
 @router.post("/api/cache/clear")
 async def clear_data_cache(request: CacheClearRequest):
@@ -25,14 +35,8 @@ async def clear_data_cache(request: CacheClearRequest):
     return {"status": "ok"}
 
 
-@router.get("/api/history")
-async def get_history(
-    data_type: str = Query(..., description="数据类型，如 market_overview"),
-    ticker: str = Query("", description="按 ticker 过滤，空为全部"),
-    date: str = Query("", description="指定交易日 YYYY-MM-DD，空为最近 N 天"),
-    limit: int = Query(30, ge=1, le=500),
-):
-    """查询永久归档的历史快照（data_history，不随缓存清理删除）。"""
+def _query_history(data_type: str, ticker: str, date: str, limit: int) -> dict:
+    """Blocking history query — must run in a worker thread, not the loop."""
     pool = _get_pg_pool()
     if pool is None:
         raise HTTPException(status_code=503, detail="PostgreSQL 不可用，无法查询历史数据")
@@ -40,6 +44,7 @@ async def get_history(
     conn = pool.getconn()
     try:
         with conn.cursor() as cur:
+            cur.execute("SET LOCAL statement_timeout = %s", (_STATEMENT_TIMEOUT_MS,))
             if date:
                 cur.execute(
                     """SELECT ticker, data_type, trade_date, updated_at, result
@@ -58,8 +63,13 @@ async def get_history(
                     (data_type, ticker, ticker, limit),
                 )
             rows = cur.fetchall()
+    except HTTPException:
+        raise
     except Exception as exc:
         conn.rollback()
+        if _is_statement_timeout(exc):
+            logger.warning("History query timed out: %s", exc)
+            raise HTTPException(status_code=503, detail="历史查询超时，请缩小查询范围（指定日期或 ticker）后重试")
         logger.warning("History query failed: %s", exc)
         raise HTTPException(status_code=500, detail=f"历史查询失败: {exc}")
     finally:
@@ -78,9 +88,8 @@ async def get_history(
     return {"count": len(items), "items": items}
 
 
-@router.get("/api/history/types")
-async def get_history_types():
-    """列出归档中已有的数据类型及快照数（按天计数）。"""
+def _query_history_types() -> dict:
+    """Blocking aggregate over data_history — must run in a worker thread."""
     pool = _get_pg_pool()
     if pool is None:
         raise HTTPException(status_code=503, detail="PostgreSQL 不可用")
@@ -88,6 +97,7 @@ async def get_history_types():
     conn = pool.getconn()
     try:
         with conn.cursor() as cur:
+            cur.execute("SET LOCAL statement_timeout = %s", (_STATEMENT_TIMEOUT_MS,))
             cur.execute(
                 """SELECT data_type, COUNT(*) AS snapshots, COUNT(DISTINCT trade_date) AS days,
                           MIN(trade_date) AS first_date, MAX(trade_date) AS last_date
@@ -96,8 +106,16 @@ async def get_history_types():
                    ORDER BY data_type"""
             )
             rows = cur.fetchall()
+    except HTTPException:
+        raise
     except Exception as exc:
         conn.rollback()
+        if _is_statement_timeout(exc):
+            logger.warning("History types query timed out: %s", exc)
+            raise HTTPException(
+                status_code=503,
+                detail="归档数据量过大，类型统计查询超时（data_history 表很大）",
+            )
         logger.warning("History types query failed: %s", exc)
         raise HTTPException(status_code=500, detail=f"查询失败: {exc}")
     finally:
@@ -115,6 +133,23 @@ async def get_history_types():
             for dt, n, d, fd, ld in rows
         ]
     }
+
+
+@router.get("/api/history")
+async def get_history(
+    data_type: str = Query(..., description="数据类型，如 market_overview"),
+    ticker: str = Query("", description="按 ticker 过滤，空为全部"),
+    date: str = Query("", description="指定交易日 YYYY-MM-DD，空为最近 N 天"),
+    limit: int = Query(30, ge=1, le=500),
+):
+    """查询永久归档的历史快照（data_history，不随缓存清理删除）。"""
+    return await run_in_threadpool(_query_history, data_type, ticker, date, limit)
+
+
+@router.get("/api/history/types")
+async def get_history_types():
+    """列出归档中已有的数据类型及快照数（按天计数）。"""
+    return await run_in_threadpool(_query_history_types)
 
 
 @router.get("/api/cache/stats")

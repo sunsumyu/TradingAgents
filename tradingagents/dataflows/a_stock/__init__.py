@@ -17,7 +17,9 @@ from .eastmoney import (
     get_fundamentals,
     get_concept_blocks,
     get_fund_flow,
+    get_fund_flow_structured,
     get_dragon_tiger_board,
+    get_dragon_tiger_board_structured,
     get_lockup_expiry,
     get_industry_comparison,
     get_global_news,
@@ -32,10 +34,24 @@ from .sina_finance import (
     get_news,
 )
 from .tonghuashun import get_profit_forecast, get_hot_stocks
-from .chip_distribution import get_chip_distribution
-from .northbound_flow import get_northbound_flow
+from .chip_distribution import (
+    compute_chip_distribution,
+    get_chip_distribution,
+    get_chip_distribution_structured,
+)
+from .northbound_flow import (
+    get_northbound_flow,
+    get_northbound_flow_structured,
+)
 from .ipo_center import get_ipo_declaration, get_ipo_listing
-from .margin_trading import get_margin_detail, get_margin_market_stat, get_margin_industry
+from .margin_trading import (
+    get_margin_detail,
+    get_margin_detail_structured,
+    get_margin_market_stat,
+    get_margin_market_stat_structured,
+    get_margin_industry,
+    get_margin_industry_structured,
+)
 from .investment_calendar import get_investment_calendar
 from .market_overview import get_market_overview, get_index_trends, get_stock_ranking, get_board_ranking, get_market_breadth, get_market_news
 from .block_trade import get_block_trade_detail, get_block_trade_industry, get_block_trade_market_stat
@@ -83,7 +99,9 @@ __all__ = [
     "get_fundamentals",
     "get_concept_blocks",
     "get_fund_flow",
+    "get_fund_flow_structured",
     "get_dragon_tiger_board",
+    "get_dragon_tiger_board_structured",
     "get_lockup_expiry",
     "get_industry_comparison",
     "get_global_news",
@@ -100,9 +118,12 @@ __all__ = [
     "get_profit_forecast",
     "get_hot_stocks",
     # Chip distribution
+    "compute_chip_distribution",
     "get_chip_distribution",
+    "get_chip_distribution_structured",
     # Northbound flow
     "get_northbound_flow",
+    "get_northbound_flow_structured",
     # IPO center (Phase 7)
     "get_ipo_declaration",
     "get_ipo_listing",

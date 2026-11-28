@@ -1,6 +1,7 @@
 """A-stock data feature endpoints."""
 
 from fastapi import APIRouter, HTTPException
+from starlette.concurrency import run_in_threadpool
 
 from ..astock_features import (
     AstockFeatureRequest,
@@ -30,8 +31,10 @@ async def post_astock_feature(request: AstockFeatureRequest):
             ),
         )
 
+    # Feature fetches are synchronous and hit slow vendors/network — off the
+    # event loop so one panel request cannot stall every other API call.
     try:
-        return run_astock_feature(request)
+        return await run_in_threadpool(run_astock_feature, request)
     except UnknownFeatureError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except ValueError as exc:
@@ -43,10 +46,12 @@ async def get_stock_info(ticker: str):
     """Get structured stock info panel data (financial, shareholder, fund, dividend)."""
     if not is_astock_code(ticker):
         raise HTTPException(status_code=400, detail=f"'{ticker}' is not a valid A-share code")
-    
-    try:
+
+    def _load() -> dict:
         from tradingagents.dataflows.a_stock import get_stock_info_panel
-        data = get_stock_info_panel(code=ticker)
-        return data
+        return get_stock_info_panel(code=ticker)
+
+    try:
+        return await run_in_threadpool(_load)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

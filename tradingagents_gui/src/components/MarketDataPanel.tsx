@@ -63,7 +63,7 @@ export default function MarketDataPanel() {
           <span className="text-[11px] text-[#787B86]">{formatDateDisplay(data.date, lang)}</span>
           <button
             className="btn-primary"
-            onClick={() => startAnalysis(config)}
+            onClick={() => startAnalysis({ ...config, ticker: data.ticker, date: data.date })}
           >
             <Play size={13} />
             开始分析

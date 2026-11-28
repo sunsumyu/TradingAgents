@@ -27,8 +27,8 @@ export default function TopBar() {
           <CandlestickChart size={16} className="text-accent-light" />
         </div>
         <span className="text-[13px] font-bold tracking-tight">
-          <span className="text-text-primary">Trading</span>
-          <span className="gradient-text-accent">Agents</span>
+          <span className="text-text-primary">BaiZe</span>
+          <span className="gradient-text-accent">Market</span>
         </span>
       </div>
       <div className="ml-auto flex items-center text-[11px] text-text-secondary gap-2">

@@ -5,7 +5,8 @@
  * 不执行 useEffect），只验证渲染骨架与格式化。
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import StockListPanel from "./StockListPanel";
 import type { StockListResponse } from "../../lib/types";
@@ -100,5 +101,49 @@ describe("StockListPanel", () => {
       <StockListPanel initialData={{ ...SAMPLE, items: [], total: 0 }} />,
     );
     expect(html).toContain("暂无行情数据");
+  });
+
+  it("handles clicking on a stock row and triggers onStockClick", () => {
+    const onStockClick = vi.fn();
+    render(<StockListPanel initialData={SAMPLE} onStockClick={onStockClick} />);
+
+    const row = screen.getByText("贵州茅台").closest("tr");
+    expect(row).not.toBeNull();
+    fireEvent.click(row!);
+
+    expect(onStockClick).toHaveBeenCalledWith("600519", "贵州茅台");
+  });
+
+  it("handles clicking the watchlist star button without triggering row click", () => {
+    const onStockClick = vi.fn();
+    render(<StockListPanel initialData={SAMPLE} onStockClick={onStockClick} />);
+
+    const starButtons = screen.getAllByTitle("加入自选股");
+    expect(starButtons.length).toBeGreaterThan(0);
+    fireEvent.click(starButtons[0]);
+
+    // Star button should have stopped propagation, onStockClick should not be called
+    expect(onStockClick).not.toHaveBeenCalled();
+    expect(starButtons[0].textContent).toContain("已加");
+  });
+
+  it("handles sorting by clicking sortable column headers", () => {
+    render(<StockListPanel initialData={SAMPLE} />);
+
+    const header = screen.getByTitle("按 最新价 排序");
+    expect(header).not.toBeNull();
+    fireEvent.click(header);
+    // Click again to invert order
+    fireEvent.click(header);
+  });
+
+  it("handles clicking market and board filter buttons", () => {
+    render(<StockListPanel initialData={SAMPLE} />);
+
+    const shBtn = screen.getByRole("button", { name: "沪" });
+    fireEvent.click(shBtn);
+
+    const gemBtn = screen.getByRole("button", { name: "创业板" });
+    fireEvent.click(gemBtn);
   });
 });

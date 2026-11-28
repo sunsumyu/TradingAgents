@@ -81,7 +81,7 @@ export default function ScreenerPanel({ onBack, onAnalyzeTicker, config }: Props
     setSelected(new Set());
 
     try {
-      const resp = await api.runScreener(searchQuery, 30, undefined, ctrl.signal);
+      const resp = await api.runScreener(searchQuery, 30, config, undefined, ctrl.signal);
       setResult(resp);
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") return;

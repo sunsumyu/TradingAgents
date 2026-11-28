@@ -88,10 +88,10 @@ export default function RightInfoPanel({ quote: _quote, fundamentals, ticker }: 
   // Fetch stock info when ticker changes
   useEffect(() => {
     if (!ticker) return;
-    console.log('[RightInfoPanel] fetching stock info for', ticker);
+    console.debug('[RightInfoPanel] fetching stock info for', ticker);
     api.getStockInfo(ticker)
       .then(data => {
-        console.log('[RightInfoPanel] got stock info:', Object.keys(data));
+        console.debug('[RightInfoPanel] got stock info:', Object.keys(data));
         setStockInfo(data);
       })
       .catch(err => {
@@ -103,14 +103,14 @@ export default function RightInfoPanel({ quote: _quote, fundamentals, ticker }: 
   // Always fetch quote directly on a timer (every 5 seconds)
   useEffect(() => {
     if (!ticker) return;
-    console.log('[RightInfoPanel] starting auto-refresh for', ticker);
+    console.debug('[RightInfoPanel] starting auto-refresh for', ticker);
 
     const fetchQuote = () => {
       api.getRealtimePrices([ticker])
         .then(data => {
           const q = data[ticker];
           if (q) {
-            console.log('[RightInfoPanel] auto-refresh got:', q.price, 'bid1:', q.bid1_price);
+            console.debug('[RightInfoPanel] auto-refresh got:', q.price, 'bid1:', q.bid1_price);
             setLocalQuote(q);
           }
         })
@@ -123,7 +123,7 @@ export default function RightInfoPanel({ quote: _quote, fundamentals, ticker }: 
     const timer = setInterval(fetchQuote, 5000); // refresh every 5 seconds
 
     return () => {
-      console.log('[RightInfoPanel] stopping auto-refresh for', ticker);
+      console.debug('[RightInfoPanel] stopping auto-refresh for', ticker);
       clearInterval(timer);
     };
   }, [ticker]);

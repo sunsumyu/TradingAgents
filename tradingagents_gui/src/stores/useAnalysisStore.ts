@@ -8,6 +8,7 @@
 
 import { create } from "zustand";
 import { api } from "../lib/api";
+import { BACKEND_URL } from "../lib/backendUrl";
 import type { AnalysisConfig, ProgressEvent, ReportResponse } from "../lib/types";
 
 export type Phase =
@@ -98,6 +99,7 @@ export const useAnalysisStore = create<AnalysisState & AnalysisActions>(
     navigateTo: (phase) => set({ phase }),
 
     startAnalysis: async (config, resume = false) => {
+      if (get().phase === "analyzing") return;
       // Close any previous stream
       get()._closeStream?.();
 
@@ -145,7 +147,7 @@ export const useAnalysisStore = create<AnalysisState & AnalysisActions>(
       } catch (e) {
         const msg =
           e instanceof TypeError
-            ? "无法连接后端服务（127.0.0.1:8425）。请运行 `python start_gui.py` 启动后端后再试。"
+            ? `无法连接后端服务（${BACKEND_URL}）。请运行 \`python start_gui.py\` 启动后端后再试。`
             : e instanceof Error
               ? e.message
               : String(e);

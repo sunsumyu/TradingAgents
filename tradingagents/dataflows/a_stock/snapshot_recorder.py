@@ -142,12 +142,21 @@ def get_all_astock_codes() -> list[str]:
     return codes
 
 
+def _read_focus_text(path: Path) -> str:
+    # Hand-edited on Chinese Windows: editors save UTF-8, Notepad may save GBK.
+    raw = path.read_bytes()
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("gbk", errors="replace")
+
+
 def load_focus_codes() -> list[str]:
     """Focus list for Plan B; defaults to a few liquid names if file missing."""
     if DEFAULT_FOCUS_FILE.exists():
         codes = [
             ln.strip().zfill(6)
-            for ln in DEFAULT_FOCUS_FILE.read_text().splitlines()
+            for ln in _read_focus_text(DEFAULT_FOCUS_FILE).splitlines()
             if ln.strip() and not ln.strip().startswith("#")
         ]
         if codes:
@@ -206,8 +215,32 @@ def fetch_batch(prefixed: list[str], retries: int = 1) -> dict[str, dict]:
 
 
 def td_connect():
+    """Connect to TDengine, retrying briefly.
+
+    Returns ``None`` when TDengine is unavailable instead of raising, so the
+    recorder degrades to PostgreSQL-only archival rather than crash-looping.
+
+    Context (2026-10-15): when the taosd server is down (its port bind failed),
+    ``taosws.connect`` raised ConnectionError and the recorder died at startup —
+    *before* the trading-hours gate — so the supervisor restarted it every 60s
+    and **no snapshots reached either store**, silently dropping live data.
+    TDengine being down must not take PostgreSQL down with it.
+    """
     import taosws
-    return taosws.connect(_TD_DSN)
+    last_exc = None
+    for attempt in range(1, 4):
+        try:
+            return taosws.connect(_TD_DSN)
+        except Exception as exc:  # noqa: BLE001 - degrade, never crash
+            last_exc = exc
+            logger.warning("TDengine connect attempt %d/3 failed: %s", attempt, exc)
+            time.sleep(5)
+    logger.error(
+        "TDengine unavailable (%s) — archiving snapshots to PostgreSQL only; "
+        "TDengine will not be written until this process is restarted",
+        last_exc,
+    )
+    return None
 
 
 def pg_connect():
@@ -221,6 +254,8 @@ def pg_connect():
 
 def ensure_schema(td) -> None:
     """Create the snapshot supertable if absent."""
+    if td is None:
+        return
     td.execute("""
         CREATE STABLE IF NOT EXISTS st_stock_snapshot (
             ts TIMESTAMP,
@@ -362,32 +397,40 @@ def archive_snapshots_pg(snaps: dict[str, dict], stable: str) -> int:
 
 
 def write_snapshots(td, snaps: dict[str, dict], stable: str) -> int:
-    """Auto-create child tables and insert, then archive to PostgreSQL."""
+    """Auto-create child tables and insert, then archive to PostgreSQL.
+
+    ``td`` may be ``None`` (TDengine unavailable) — the PostgreSQL archive still
+    runs so live snapshots are never lost.
+    """
     if not snaps:
         return 0
     written = 0
-    # Chunk the multi-insert so one bad code can't kill the whole sweep.
-    # TDengine syntax: one INSERT INTO, then repeated `tbl USING st TAGS(...) VALUES (...)`.
-    items = list(snaps.items())
-    for i in range(0, len(items), 100):
-        chunk = items[i:i + 100]
-        parts = []
-        for code, snap in chunk:
-            market = "SH" if code.startswith("6") else "SZ"
-            table = f"snap_{stable[-2:]}_{code}"
-            parts.append(
-                f'{table} USING {stable} TAGS ("{code}", "{market}") VALUES ({_insert_values_line(snap)})'
-            )
-        sql = "INSERT INTO " + " ".join(parts)
-        try:
-            td.execute(sql)
-            written += len(chunk)
-        except Exception as exc:
-            logger.warning("TDengine write failed (%d rows): %s", len(chunk), exc)
+    if td is not None:
+        # Chunk the multi-insert so one bad code can't kill the whole sweep.
+        # TDengine syntax: one INSERT INTO, then repeated `tbl USING st TAGS(...) VALUES (...)`.
+        items = list(snaps.items())
+        for i in range(0, len(items), 100):
+            chunk = items[i:i + 100]
+            parts = []
+            for code, snap in chunk:
+                market = "SH" if code.startswith("6") else "SZ"
+                table = f"snap_{stable[-2:]}_{code}"
+                parts.append(
+                    f'{table} USING {stable} TAGS ("{code}", "{market}") VALUES ({_insert_values_line(snap)})'
+                )
+            sql = "INSERT INTO " + " ".join(parts)
+            try:
+                td.execute(sql)
+                written += len(chunk)
+            except Exception as exc:
+                logger.warning("TDengine write failed (%d rows): %s", len(chunk), exc)
     archived = archive_snapshots_pg(snaps, stable)
-    if archived != len(snaps):
+    if td is not None and archived != len(snaps):
         logger.warning("snapshot dual-write gap: TDengine=%d PostgreSQL=%d", written, archived)
-    return written
+    # Report what was actually persisted.  With TDengine down, `written` is 0
+    # while PostgreSQL holds the data — returning 0 would log "0 rows" and look
+    # like the sweep fetched nothing.
+    return archived if td is None else written
 
 
 def in_trading_hours(now: datetime | None = None) -> bool:

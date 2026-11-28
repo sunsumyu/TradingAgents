@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import re
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -244,7 +245,15 @@ class CacheManager:
         "concept_blocks": "1.0",
         "lockup_expiry": "1.0",
         "profit_forecast": "1.0",
+        # 2026-10: fixed the EM profit-forecast column mapping (previously read
+        # nonexistent columns, so every row was blank) — bump invalidates the
+        # all-blank cached payloads.
+        "analyst_rating": "2.0",
         "industry_comparison": "1.0",
+        # 2026-10: 机构持股 was mis-sourced from stock_jgdy_detail_em (机构调研,
+        # whose rows parsed all-blank). Re-sourced to 新浪 stock_institute_hold
+        # with a new schema — bump invalidates the blank cached payloads.
+        "institutional_hold": "2.0",
         # Phase 10: TongDaXin data menu — 2.0 invalidated the old dict cache;
         # Phase 13 bumped to 2.1 for the structured fund parsers.
         "fund_purchase": "2.1",
@@ -271,6 +280,9 @@ class CacheManager:
         # Phase 13 batch: margin features now emit structured payloads
         "margin_detail": "2.1",
         "margin_market_stat": "2.1",
+        # 2026-09-29: margin_industry re-sourced to RPTA_WEB_BKJYMXN (was a
+        # placeholder overview) — structured board distribution now.
+        "margin_industry": "2.1",
         # Phase 13 batch: calendar / dragon-tiger activity structured payloads
         "investment_calendar": "2.2",
         "seat_activity": "2.1",
@@ -286,6 +298,134 @@ class CacheManager:
         "holder_num": "2.2",
         # Ticket 08: hk_ipo re-sourced to aastocks (was mislabeled A-share data)
         "hk_ipo": "2.1",
+        # 2026-09-29: 商誉（东财 datacenter 特色数据，新接入）+ 股东大会
+        "goodwill_market": "1.0",
+        "goodwill_industry": "1.0",
+        "goodwill_stock": "1.0",
+        "goodwill_predict": "1.0",
+        "shareholder_meeting": "1.0",
+        # 2026-09-29: 再融资（增发/配股）+ 估值分析 + 高管持股（东财 datacenter 新接入）
+        "seo_detail": "1.0",
+        "rights_issue": "1.0",
+        "valuation_analysis": "1.0",
+        "executive_hold": "1.0",
+        # 2026-09-29: 三个孤儿 feature 转结构化（原 passthrough 缓存 payload 为空 dict，
+        # 升版本作废，避免旧空缓存命中后结构化面板拿不到 items；2.1 = 增减持列名归一 +
+        # SZSE 直连分页改版后再失效一次）
+        "insider_change_chart": "2.1",
+        "macro_overview": "2.0",
+        "stock_info_panel": "2.0",
+        # 2026-09-29: get_macro_cpi 修「取最老 20 条」为「最新 20 条」，升版本作废旧缓存
+        "macro_cpi": "2.0",
+        # 2026-09-30: 公司大事（重大合同/并购重组）（东财 datacenter 新接入）
+        "major_contract": "1.0",
+        "mna_activity": "1.0",
+        # 2026-10-01: 委托理财 + 预约披露（东财 datacenter 新接入）
+        "wealth_mgmt": "1.0",
+        "wealth_mgmt_stat": "1.0",
+        "disclosure_appoint": "1.0",
+        # 2026-10-01: 转融通（东财 datacenter 新接入；明细为 2024-09-30 冻结历史）
+        "lending_detail": "1.0",
+        "lending_monthly": "1.0",
+        "lending_rate": "1.0",
+        # 2026-10-01: 停复牌 + 公司证券投资（东财 datacenter 新接入）
+        "suspend_resume": "1.0",
+        "stock_investment": "1.0",
+        # 2026-10-02: 业绩报表（东财 datacenter 新接入；季报级）
+        "earnings_report": "1.1",
+        # 2026-10-02: 核心题材（东财 F10 新接入；低频）
+        "core_themes": "1.0",
+        # 2026-10-02: 涨停板行情五池（东财 push2ex 新接入；日频）
+        "zt_pool": "1.0",
+        "dt_pool": "1.0",
+        "zb_pool": "1.0",
+        "qs_pool": "1.0",
+        "cx_pool": "1.0",
+        # 2026-10-02: 千股千评（东财 datacenter 新接入；日频）
+        "stock_comment": "1.0",
+        # 2026-10-02: 指数成分股（东财 datacenter 新接入；日频快照）
+        "index_constituents": "1.0",
+        # 2026-10-02: 一致行动人（东财 datacenter 新接入；报告期频）
+        "concerted_action": "1.0",
+        # 2026-10-02: 股东/高管增减持排名（东财 gdggcg 域新接入；快照日频）
+        "holder_change_rank": "1.0",
+        # 2026-10-02: 沪深港通（东财 hsgt 域新接入；日频/报告期）
+        "hsgt_flow": "1.0",
+        # 2026-10-02: 国家队 / 重要机构持股（东财 gjdcg 域新接入；报告期频）
+        "national_hold": "1.0",
+        # 2026-10-02: 沪深港通持股（东财 hsgtcg 域新接入；报告期/日频）
+        # 1.1: 新增北向持股个股排行 / 北向机构持股排行两视图（Phase 17.14）
+        "hsgt_hold": "1.1",
+        # 2026-10-02: 机构持仓股（东财 zlsj 域新接入；季报级）
+        "inst_hold_rank": "1.0",
+        # 2026-10-02: 限售解禁（东财 xsjj 域新接入；解禁日历日频）
+        "share_lift": "1.0",
+        # 2026-10-03: 股东户数排行（东财 gdhs 域新接入；报告期快照）
+        "holder_num_rank": "1.0",
+        # 2026-10-03: 打新收益率（东财 RPTA_APP_IPOAPPLY 新接入；上市日频）
+        "ipo_yield": "1.0",
+        # 2026-10-03: 宏观·银行货币（东财 cjsj 域新接入；RRR 事件驱动 / 信贷月频）
+        "macro_rrr": "1.0",
+        "macro_credit": "1.0",
+        # 2026-10-03: 机构调研明细（东财 RPT_ORG_SURVEY 新接入；公告日频）
+        "org_survey": "1.0",
+        # 2026-10-03: 货币供应量 M2/M1/M0（东财 RPT_ECONOMY_CURRENCY_SUPPLY 新接入；月频）
+        "macro_supply": "1.0",
+        # 2026-10-03: 宏观·增长与需求（东财 RPT_ECONOMY_TOTAL_RETAIL/INDUS_GROW/ASSET_INVEST 新接入；月频）
+        "macro_retail": "1.0",
+        "macro_industrial": "1.0",
+        "macro_investment": "1.0",
+        # 2026-10-03: 宏观·对外经济（东财 RPT_ECONOMY_CUSTOMS/GOLD_CURRENCY 新接入；月频）
+        "macro_customs": "1.0",
+        "macro_reserves": "1.0",
+        # 2026-10-03: 宏观·财政收支（东财 RPT_ECONOMY_INCOME/TAX 新接入；月/季频）
+        "macro_fiscal_income": "1.0",
+        "macro_tax": "1.0",
+        # 2026-10-04: 宏观·景气与价格指数（东财 RPT_ECONOMY_BOOM_INDEX/FAITH_INDEX/GOODS_INDEX 新接入；季/月频）
+        "macro_boom_index": "1.0",
+        "macro_consumer_confidence": "1.0",
+        "macro_goods_index": "1.0",
+        # 2026-10-04: 宏观·货币补充与外商直接投资（东财 RPT_ECONOMY_FOREX_DEPOSIT/FOREX_LOAN/FDI_NEW 新接入）
+        "macro_forex_deposit": "1.0",
+        "macro_forex_loan": "1.0",
+        "macro_fdi": "1.0",
+        # 2026-10-04: 宏观·房价指数（东财 RPT_ECONOMY_HOUSE_PRICE 新接入；月频）
+        "macro_house_price": "1.0",
+        # 2026-10-04: 宏观·利率与国债收益率（东财 RPTA_WEB_RATE/TREASURYYIELD 新接入）
+        "macro_lpr": "1.0",
+        "macro_treasury_yield": "1.0",
+        # 2026-10-04: 资金流向历史（东财 push2his fflow daykline 新接入；日频）
+        "stock_fund_flow_hist": "1.0",
+        "market_fund_flow_hist": "1.0",
+        # 2026-10-04: 成品油价格（东财 cjsj 域 RPTA_WEB_YJ_* 新接入；调价周期约 10 日）
+        "macro_oil_price": "1.0",
+        "macro_oil_adjust": "1.0",
+        # 2026-10-05: 龙虎榜·机构与个股统计（东财 lhb 域 RPT_* 新接入；榜单/周期统计）
+        "lhb_org_daily": "1.0",
+        "lhb_org_seat": "1.0",
+        "lhb_stock_statistic": "1.0",
+        # 2026-11-14: 龙虎榜·营业部统计（东财 lhb 域营业部维度 RPT_* 新接入）+
+        # 个股融资融券历史（rzrq 域个股维度）+ 宏观 PPI（cjsj 域）
+        "lhb_seat_daily": "1.0",
+        "lhb_seat_statistic": "1.0",
+        "lhb_seat_return": "1.0",
+        "margin_stock_hist": "1.0",
+        "macro_ppi": "1.0",
+        # 2026-11-14: 融资融券·板块区间明细（rzrq 域区间口径）+
+        # 全国股票交易统计月度（cjsj 域）+ 个股资金流排名（push2 clist，17.08 留档复测恢复）
+        "margin_board_interval": "1.0",
+        "stock_trade_statistic": "1.0",
+        "stock_fund_flow_rank": "1.0",
+        # 2026-11-15: 融资融券·市场历史（rzrq 域市场维度时序）+
+        # 股东/高管增减持·市场概况（gdggcg 域汇总时序，GDSCTJ/GGSCTJ 语义破解）
+        "margin_market_hist": "1.0",
+        "holder_change_summary": "1.0",
+        # 2026-11-15: 十大股东（F10 域，与 free_holders 十大流通股东互补）
+        "top_holders": "1.0",
+        # 2026-11-19: 板块资金流历史（push2his fflow secid=90.BKxxxx，行业/概念板块）
+        "board_fund_flow_hist": "1.0",
+        # 2026-11-28: 大笔成交复盘（腾讯 T-1 分笔归档）
+        "tick_big_trades": "1.0",
     }
 
     def __init__(self, data_dir: str | Path, ticker: str, version: str | None = None):
@@ -355,13 +495,21 @@ class CacheManager:
             conn = self._pg.getconn()
             try:
                 with conn.cursor() as cur:
+                    # Invalidate instead of DELETE: the runtime role
+                    # (ta_runtime) has no DELETE grant on data_cache. Setting
+                    # expires_at to the past makes _pg_get treat the row as a
+                    # miss, and the next write UPSERTs over it.
                     if feature:
                         cur.execute(
-                            "DELETE FROM data_cache WHERE ticker = %s AND data_type = %s",
+                            "UPDATE data_cache SET expires_at = to_timestamp(0) "
+                            "WHERE ticker = %s AND data_type = %s",
                             (self._ticker, feature),
                         )
                     else:
-                        cur.execute("DELETE FROM data_cache WHERE ticker = %s", (self._ticker,))
+                        cur.execute(
+                            "UPDATE data_cache SET expires_at = to_timestamp(0) WHERE ticker = %s",
+                            (self._ticker,),
+                        )
                     n = cur.rowcount
                 conn.commit()
                 return n
@@ -433,21 +581,28 @@ class CacheManager:
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT result, EXTRACT(EPOCH FROM created_at)::float AS created_at, data_type FROM data_cache WHERE cache_key = %s AND ticker = %s",
+                    "SELECT result, EXTRACT(EPOCH FROM created_at)::float AS created_at, "
+                    "EXTRACT(EPOCH FROM expires_at)::float AS expires_at "
+                    "FROM data_cache WHERE cache_key = %s AND ticker = %s",
                     (key, self._ticker),
                 )
                 row = cur.fetchone()
                 if row is None:
                     self._misses += 1
                     return None
-                result_json, created_at, _ = row
-                effective_ttl = _ttl_for_type(feature)
-                if time.time() - created_at > effective_ttl:
-                    cur.execute(
-                        "DELETE FROM data_cache WHERE cache_key = %s AND ticker = %s",
-                        (key, self._ticker),
-                    )
-                    conn.commit()
+                result_json, created_at, expires_at = row
+                # Honour an explicit expires_at (used by clear() to invalidate
+                # without DELETE); otherwise fall back to created_at + TTL.
+                if expires_at is not None:
+                    expired = time.time() > expires_at
+                else:
+                    expired = time.time() - created_at > _ttl_for_type(feature)
+                if expired:
+                    # Expired: treat as a miss. The next write UPSERTs over the
+                    # row (ON CONFLICT ... DO UPDATE), so we must NOT DELETE here
+                    # — the runtime role (ta_runtime) holds only SELECT/INSERT/
+                    # UPDATE on data_cache, and a DELETE would raise
+                    # "permission denied" and abort every cache read.
                     self._misses += 1
                     return None
                 cur.execute(
@@ -455,8 +610,25 @@ class CacheManager:
                     (key, self._ticker),
                 )
             conn.commit()
+            # Phase 17.46 深层修复：data_cache.result 列为 **JSONB**——psycopg2
+            # 读出时已自动反序列化为 Python 对象（dict/list/str/int/…），此前对
+            # 它二次 json.loads 导致**字符串缓存（raw markdown 主形态）永远
+            # ValueError → miss**（PG 模式下字符串缓存从未生效，每次重新拉取）。
+            # 现直接返回反序列化结果；仅对 text 列历史数据（带 JSON 双引号的
+            # 字符串）做防御性 loads；NULL → miss。
+            if result_json is None:
+                self._misses += 1
+                return None
+            if isinstance(result_json, str) and result_json:
+                try:
+                    payload = json.loads(result_json)
+                except (TypeError, ValueError):
+                    # jsonb 标量字符串（psycopg2 已反序列化，非 JSON 文本）→ 原样
+                    payload = result_json
+            else:
+                payload = result_json
             self._hits += 1
-            return result_json if isinstance(result_json, dict) else json.loads(result_json)
+            return payload
         except Exception as exc:
             conn.rollback()
             logger.warning("PG cache read failed: %s", exc)
@@ -469,16 +641,19 @@ class CacheManager:
         conn = self._pg.getconn()
         try:
             with conn.cursor() as cur:
+                now = time.time()
+                expires_at = now + _ttl_for_type(feature)
                 cur.execute(
-                    """INSERT INTO data_cache (cache_key, ticker, data_type, result, created_at, access_count)
-                       VALUES (%s, %s, %s, %s, to_timestamp(%s), 1)
+                    """INSERT INTO data_cache (cache_key, ticker, data_type, result, created_at, expires_at, access_count)
+                       VALUES (%s, %s, %s, %s, to_timestamp(%s), to_timestamp(%s), 1)
                        ON CONFLICT (cache_key, ticker) DO UPDATE SET
                          result = EXCLUDED.result,
                          data_type = EXCLUDED.data_type,
                          created_at = EXCLUDED.created_at,
+                         expires_at = EXCLUDED.expires_at,
                          access_count = data_cache.access_count + 1""",
                     (key, self._ticker, feature,
-                     json.dumps(data, ensure_ascii=False), time.time()),
+                     json.dumps(data, ensure_ascii=False), now, expires_at),
                 )
             conn.commit()
         except Exception as exc:
@@ -561,6 +736,13 @@ class CacheManager:
 
     # ── High-level fetch (replaces cached_fetch_raw) ──────────────────────
 
+    # In-flight 去重（Phase 17.46 平台级加固）：同一 (ticker, feature, date,
+    # params) 并发 miss 时只跑一次 source_fn——避免多标签页/多客户端同时打开
+    # 同一 Tab 触发重复网络拉取。锁为 per-key 叶子锁（持有期不获取其它锁，
+    # 无死锁链），source_fn 异常由 finally 保证释放。
+    _inflight_registry_lock = threading.Lock()
+    _inflight_locks: dict[str, threading.Lock] = {}
+
     @contextmanager
     def fetch(
         self,
@@ -579,20 +761,44 @@ class CacheManager:
 
         On cache hit: yields (cached_data, True) without calling source_fn.
         On cache miss: calls source_fn(), caches result, yields (data, False).
+        Concurrent misses on the same key collapse into one source_fn call
+        (in-flight dedup); waiters re-check the cache after acquiring.
         """
+        key = _make_cache_key(self._ticker, feature, date, self.SCHEMA_VERSIONS.get(feature, self._default_version), **params)
+
         cached = self.get(feature, date, **params)
         if cached is not None:
             yield cached, True
             return
 
-        raw = source_fn()
+        with self._inflight_registry_lock:
+            flight = self._inflight_locks.setdefault(key, threading.Lock())
+        if flight.acquire(timeout=300):
+            try:
+                # 二次判定：等待期间可能已被首个请求写入缓存
+                cached = self.get(feature, date, **params)
+                if cached is not None:
+                    yield cached, True
+                    return
 
-        # Optional: convert box-drawing tables to markdown
-        if convert_box and isinstance(raw, str):
-            raw = _box_table_to_markdown(raw)
+                raw = source_fn()
 
-        self.set(feature, date, raw, **params)
-        yield raw, False
+                # Optional: convert box-drawing tables to markdown
+                if convert_box and isinstance(raw, str):
+                    raw = _box_table_to_markdown(raw)
+
+                self.set(feature, date, raw, **params)
+                yield raw, False
+            finally:
+                flight.release()
+        else:
+            # 等待 5 分钟仍未拿到（首个请求极慢/挂起）：跑一次兜底拉取，
+            # 语义与无去重时一致（宁可重复拉取也不挂起调用方）。
+            raw = source_fn()
+            if convert_box and isinstance(raw, str):
+                raw = _box_table_to_markdown(raw)
+            self.set(feature, date, raw, **params)
+            yield raw, False
 
 
 # ── Backward-compatible helpers ──────────────────────────────────────────────
@@ -628,10 +834,14 @@ def clear_cache(ticker: str | None = None, feature: str | None = None):
         conn = pool.getconn()
         try:
             with conn.cursor() as cur:
+                # Invalidate (no DELETE grant for the runtime role); see clear().
                 if feature:
-                    cur.execute("DELETE FROM data_cache WHERE data_type = %s", (feature,))
+                    cur.execute(
+                        "UPDATE data_cache SET expires_at = to_timestamp(0) WHERE data_type = %s",
+                        (feature,),
+                    )
                 else:
-                    cur.execute("DELETE FROM data_cache")
+                    cur.execute("UPDATE data_cache SET expires_at = to_timestamp(0)")
             conn.commit()
         except Exception as exc:
             conn.rollback()

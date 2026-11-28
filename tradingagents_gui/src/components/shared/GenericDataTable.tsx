@@ -16,7 +16,7 @@
  */
 
 import { useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Info } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Info, Download } from "lucide-react";
 import type {
   FeatureColumn,
   FeaturePayloadEnvelope,
@@ -28,6 +28,31 @@ import Markdown from "./Markdown";
 const DEFAULT_PAGE_SIZE = 50;
 
 export type SortDir = "asc" | "desc";
+
+/**
+ * Phase 17.54: CSV 导出（所见即所得——单元格经 formatFeatureCell 格式化）。
+ * UTF-8 BOM 头保证 Excel 直接打开中文不乱码；CRLF 行尾。
+ */
+export function buildCsv(columns: FeatureColumn[], rows: Record<string, unknown>[]): string {
+  const esc = (s: string) => (/[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+  const header = columns.map((c) => esc(c.label)).join(",");
+  const lines = rows.map((r) =>
+    columns
+      .map((c) => esc(formatFeatureCell(r[c.key], c)))
+      .join(","),
+  );
+  return "\ufeff" + header + "\r\n" + lines.join("\r\n");
+}
+
+export function downloadCsv(columns: FeatureColumn[], rows: Record<string, unknown>[], filename: string): void {
+  const blob = new Blob([buildCsv(columns, rows)], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
 
 /** Columns whose sign carries meaning get up/down colouring. */
 function isSignedCol(c: FeatureColumn): boolean {
@@ -211,29 +236,39 @@ export default function GenericDataTable({
         </table>
       </div>
 
-      {pageCount > 1 && (
-        <div className="flex items-center justify-end gap-2 mt-2 text-[10px] text-text-muted">
-          <span>
-            {safePage + 1} / {pageCount} 页 · 共 {sorted.length} 条
-          </span>
-          <button
-            className="p-0.5 hover:bg-bg-hover rounded disabled:opacity-30"
-            onClick={() => setPage((p) => Math.max(0, p - 1))}
-            disabled={safePage === 0}
-            aria-label="上一页"
-          >
-            <ChevronLeft size={12} />
-          </button>
-          <button
-            className="p-0.5 hover:bg-bg-hover rounded disabled:opacity-30"
-            onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
-            disabled={safePage >= pageCount - 1}
-            aria-label="下一页"
-          >
-            <ChevronRight size={12} />
-          </button>
-        </div>
-      )}
+      <div className="flex items-center justify-end gap-2 mt-2 text-[10px] text-text-muted">
+        <button
+          className="flex items-center gap-1 px-1.5 py-0.5 hover:bg-bg-hover rounded text-text-secondary hover:text-text-primary"
+          onClick={() => downloadCsv(columns, sorted, `tradingagents_${new Date().toISOString().slice(0, 10)}.csv`)}
+          title="导出全部数据（当前排序）为 CSV"
+        >
+          <Download size={11} />
+          导出 CSV
+        </button>
+        {pageCount > 1 && (
+          <>
+            <span>
+              {safePage + 1} / {pageCount} 页 · 共 {sorted.length} 条
+            </span>
+            <button
+              className="p-0.5 hover:bg-bg-hover rounded disabled:opacity-30"
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              disabled={safePage === 0}
+              aria-label="上一页"
+            >
+              <ChevronLeft size={12} />
+            </button>
+            <button
+              className="p-0.5 hover:bg-bg-hover rounded disabled:opacity-30"
+              onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
+              disabled={safePage >= pageCount - 1}
+              aria-label="下一页"
+            >
+              <ChevronRight size={12} />
+            </button>
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -249,6 +284,8 @@ export interface FeatureTableDataProps {
   data?: Record<string, unknown> | null;
   payload?: FeaturePayloadEnvelope | null;
   rawMd?: string;
+  /** Force the degradation path when the caller knows rows are absent. */
+  kind?: "table" | "raw";
   loading?: boolean;
   emptyText?: string;
   className?: string;
@@ -268,12 +305,13 @@ export function FeatureDataTable({
   data,
   payload,
   rawMd = "",
+  kind: kindOverride,
   loading = false,
   emptyText,
   className,
 }: FeatureTableDataProps) {
   const rows = payload?.rows ?? rowsFromData(data) ?? [];
-  const kind = payload?.kind ?? "table";
+  const kind = kindOverride ?? payload?.kind ?? "table";
   return (
     <GenericDataTable
       columns={columns}

@@ -10,10 +10,12 @@ from ..alerts import (
     AlertOut,
     AlertSyncRequest,
     AlertSyncResult,
+    auto_indicator_values,
     check_alerts,
     create_alert,
     delete_alert,
     get_alert_history,
+    get_armed_indicator_keys,
     get_sync_state,
     list_alerts,
     set_alert_enabled,
@@ -100,15 +102,22 @@ async def get_history(alert_id: str):
 async def post_check(request: AlertCheckRequest):
     """Evaluate armed alerts for a ticker against the latest quote.
 
-    Driven by the GUI's realtime loop; indicator conditions need the
-    current indicator readings via ``indicator_values``.
+    Driven by the GUI's realtime loop. When the caller does not supply
+    ``indicator_values``, the current readings for armed indicator/cross
+    alerts are computed server-side from daily OHLCV, so the check
+    endpoint is self-sufficient for all 7 condition types.
     """
     try:
+        indicator_values = request.indicator_values
+        if indicator_values is None:
+            needed = get_armed_indicator_keys(request.ticker)
+            if needed:
+                indicator_values = auto_indicator_values(request.ticker, needed)
         triggered, unevaluated = check_alerts(
             ticker=request.ticker,
             price=request.price,
             volume=request.volume,
-            indicator_values=request.indicator_values,
+            indicator_values=indicator_values,
         )
         return {
             "ticker": request.ticker,

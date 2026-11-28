@@ -1,7 +1,7 @@
 /**
  * useRealtimePrices - realtime watchlist quotes with transport fallback.
  *
- * Preferred transport: WebSocket (ws://127.0.0.1:8425/ws/realtime, server
+ * Preferred transport: WebSocket (ws://<backend>/ws/realtime, server
  * pushes every ~3s). If the socket errors or closes without a clean exit,
  * the hook falls back to HTTP polling (POST /api/realtime-prices, 5s) and
  * retries the WebSocket 5 seconds later. Both adapters produce the same
@@ -16,9 +16,10 @@
 
 import { useEffect, useState } from "react";
 import { api } from "./api";
+import { BACKEND_WS_URL } from "./backendUrl";
 import type { RealtimePrice } from "./types";
 
-const WS_URL = "ws://127.0.0.1:8425/ws/realtime";
+const WS_URL = `${BACKEND_WS_URL}/ws/realtime`;
 const WS_RECONNECT_DELAY_MS = 5000;
 export const REALTIME_POLL_INTERVAL_MS = 5000;
 
@@ -28,10 +29,10 @@ export function useRealtimePrices(tickers: string[], enabled: boolean = true) {
 
   useEffect(() => {
     if (!enabled || tickers.length === 0) {
-      console.log('[useRealtimePrices] skipped: enabled=', enabled, 'tickers=', tickers);
+      console.debug('[useRealtimePrices] skipped: enabled=', enabled, 'tickers=', tickers);
       return;
     }
-    console.log('[useRealtimePrices] starting for tickers=', tickers);
+    console.debug('[useRealtimePrices] starting for tickers=', tickers);
 
     let disposed = false;
     let ws: WebSocket | null = null;
@@ -43,7 +44,7 @@ export function useRealtimePrices(tickers: string[], enabled: boolean = true) {
 
     const applySnapshot = (data: Record<string, RealtimePrice>) => {
       if (disposed) return;
-      console.log('[useRealtimePrices] received snapshot with', Object.keys(data).length, 'tickers:', Object.keys(data));
+      console.debug('[useRealtimePrices] received snapshot with', Object.keys(data).length, 'tickers:', Object.keys(data));
       setPrices(new Map(Object.entries(data)));
     };
 
@@ -52,9 +53,9 @@ export function useRealtimePrices(tickers: string[], enabled: boolean = true) {
       if (disposed || usingWebSocket) return;
       pollController = new AbortController();
       try {
-        console.log('[useRealtimePrices] polling HTTP for', tickers);
+        console.debug('[useRealtimePrices] polling HTTP for', tickers);
         const data = await api.getRealtimePrices(tickers, pollController.signal);
-        console.log('[useRealtimePrices] HTTP poll got', Object.keys(data).length, 'results');
+        console.debug('[useRealtimePrices] HTTP poll got', Object.keys(data).length, 'results');
         if (!disposed && !usingWebSocket) applySnapshot(data);
       } catch (err) {
         console.warn('[useRealtimePrices] HTTP poll failed:', err);

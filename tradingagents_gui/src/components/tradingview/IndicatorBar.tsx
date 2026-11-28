@@ -41,7 +41,10 @@ export default function IndicatorBar({
   const [dialog, setDialog] = useState<ParamTarget | null>(null);
   if (!data) return null;
 
-  const latestFromSeries = (key: string, field: keyof KlineData): string => {
+  const latestFromSeries = (key: string, field: keyof KlineData | ""): string => {
+    // 客户端自算 overlay（BBI/SAR，field 为空串）的最新值由图内 tooltip 呈现，
+    // 按钮上显示 "—"。
+    if (field === "") return "-";
     const series = maSeries?.[key];
     if (series && series.length > 0) {
       const v = series[series.length - 1];

@@ -15,7 +15,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Loader2, RefreshCw, Search, Star } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Download, Loader2, RefreshCw, Search, Star } from "lucide-react";
 import { api } from "../../lib/api";
 import type {
   StockListBoard,
@@ -23,6 +23,8 @@ import type {
   StockListResponse,
 } from "../../lib/types";
 import { loadWatchlistGroups, saveWatchlistGroups, syncToServer } from "../tradingview/watchlist-store";
+import { downloadCsv } from "../shared/GenericDataTable";
+import type { FeatureColumn } from "../../lib/types";
 
 const PAGE_SIZE = 100;
 const REFRESH_INTERVAL = 15_000;
@@ -112,6 +114,7 @@ export default function StockListPanel({ onStockClick, initialData = null }: Pro
   const [page, setPage] = useState(1);
 
   const [added, setAdded] = useState<Set<string>>(new Set());
+  const [exporting, setExporting] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const reqIdRef = useRef(0);
@@ -124,6 +127,40 @@ export default function StockListPanel({ onStockClick, initialData = null }: Pro
     }, SEARCH_DEBOUNCE);
     return () => clearTimeout(t);
   }, [searchInput]);
+
+  /** Phase 17.57: 全市场列表导出——按当前筛选/排序循环拉全量页后 buildCsv。 */
+  const exportAll = useCallback(async () => {
+    setExporting(true);
+    try {
+      const cols: FeatureColumn[] = [
+        { key: "code", label: "代码", unit: "text", format: "text" },
+        { key: "name", label: "名称", unit: "text", format: "text" },
+        { key: "price", label: "最新价", unit: "元", format: "float2" },
+        { key: "change_pct", label: "涨跌幅", unit: "percent", format: "float2" },
+        { key: "change", label: "涨跌额", unit: "元", format: "float2" },
+        { key: "amount", label: "成交额(亿)", unit: "亿元", format: "float2" },
+        { key: "turnover_pct", label: "换手率", unit: "percent", format: "float2" },
+        { key: "volume_ratio", label: "量比", unit: "ratio", format: "float2" },
+        { key: "pe_ttm", label: "PE(TTM)", unit: "ratio", format: "float2" },
+        { key: "pb", label: "PB", unit: "ratio", format: "float2" },
+        { key: "mcap_yi", label: "总市值(亿)", unit: "亿元", format: "float2" },
+        { key: "float_mcap_yi", label: "流通市值(亿)", unit: "亿元", format: "float2" },
+      ];
+      const all: Record<string, unknown>[] = [];
+      const pageSize = 500;
+      for (let page = 1; page <= 20; page++) {
+        const resp = await api.getStockList(
+          { market, board, q, sort, order, page, page_size: pageSize },
+          undefined,
+        );
+        all.push(...(resp.items as unknown as Record<string, unknown>[]));
+        if (resp.items.length < pageSize) break;
+      }
+      downloadCsv(cols, all, `stock_list_${market}_${new Date().toISOString().slice(0, 10)}.csv`);
+    } finally {
+      setExporting(false);
+    }
+  }, [market, board, q, sort, order]);
 
   const fetchData = useCallback(
     async (opts?: { force?: boolean; silent?: boolean }) => {
@@ -264,6 +301,17 @@ export default function StockListPanel({ onStockClick, initialData = null }: Pro
         >
           <RefreshCw size={11} />
           刷新
+        </button>
+        <button
+          onClick={exportAll}
+          disabled={exporting}
+          className="flex items-center gap-1 px-2 py-0.5 text-[11px] text-[#787B86] hover:text-[#D1D4DC] rounded hover:bg-[#2A2E39]/60 disabled:opacity-40"
+          title="导出 CSV（按当前筛选/排序拉取全量）"
+        >
+          {exporting
+            ? <Loader2 size={11} className="animate-spin" />
+            : <Download size={11} />}
+          {exporting ? "导出中…" : "导出"}
         </button>
       </div>
 

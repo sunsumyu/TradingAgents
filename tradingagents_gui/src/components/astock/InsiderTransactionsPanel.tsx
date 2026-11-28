@@ -18,7 +18,7 @@ export default function InsiderTransactionsPanel({ data, rawMd }: Props) {
   const { sections = [], raw_text = "" } = data ?? ({} as InsiderTransactionsData);
 
   // ── Empty state ───────────────────────────────────────────────────────────
-  if (!sections.length && !raw_text) {
+  if (!sections.length && !raw_text && !rawMd) {
     return (
       <div className="flex items-center justify-center h-full text-text-secondary text-xs">
         暂无股东动向数据

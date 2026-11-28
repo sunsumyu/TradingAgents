@@ -212,6 +212,31 @@ def _parse_query_regex(query: str) -> ScreenerCriteria:
             filters.append(ScreenerFilter(field="industry", operator="in", value=mapped))
             break  # only one industry filter
 
+    # Feature-keyword phrases (e.g. the GUI's preset queries). These cover the
+    # non-numeric vocabulary the NL prompt teaches the LLM, so the built-in
+    # presets still resolve to real filters when no LLM is available.
+    have = {f.field for f in filters}
+    for pat, field, op, value, period in [
+        (r"北向|沪股通|深股通", "northbound_flow", None, True, "5日"),
+        (r"人气|热度|龙头", "hot_stocks", "matches", True, None),
+        (r"龙虎榜", "dragon_tiger", None, 0, None),
+        (r"概念板块|概念|题材", "concept_blocks", "contains", "", None),
+        (r"高股息|股息率", "dividend_yield", ">", 3, None),
+        (r"低估值|低估|价值股|蓝筹", "pe_ratio", "<", 15, None),
+    ]:
+        if field in have or not _re.search(pat, query):
+            continue
+        if field == "northbound_flow":
+            op = "连续加仓" if "连续" in query else "net_buy"
+        elif field == "dragon_tiger":
+            op = "net_buy" if ("净买入" in query or "净买" in query) else "matches"
+        filters.append(ScreenerFilter(field=field, operator=op, value=value, period=period))
+        have.add(field)
+
+    # PEG is not a numeric field name in the regex table; map it explicitly.
+    if "peg" in query.lower() and "profit_forecast" not in have:
+        filters.append(ScreenerFilter(field="profit_forecast", operator="<", value=1))
+
     return ScreenerCriteria(filters=filters)
 
 

@@ -69,6 +69,10 @@ def get_prefix(code: str) -> str:
     return "sz"
 
 
+# Backward compatibility alias
+_get_prefix = get_prefix
+
+
 def reject_non_a_share(original: str, code: str) -> None:
     """港股/美股代码走到 A 股数据层时当场报错，而不是拿去查 A 股（#43）。"""
     if code.isdigit() and len(code) == 6:

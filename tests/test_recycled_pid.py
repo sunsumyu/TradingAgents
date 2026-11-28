@@ -1,0 +1,60 @@
+"""Regression test: supervisor must not adopt a recycled PID.
+
+The PID recorded in a lock file can be reused by an unrelated process after
+the real holder dies. The InstanceLock byte-range lock (not the PID) is the
+authoritative liveness signal, so:
+
+  1. live holder          -> lock_is_held True, recorded PID = real interpreter
+  2. recycled PID in file -> lock_is_held False (supervisor must launch fresh)
+
+Note: the venv ``python.exe`` is a uv trampoline that spawns the real
+interpreter, so ``Popen.pid`` is the trampoline, not the holder — the test
+takes the holder PID from the lock file itself and kills the whole tree.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, r"F:\chain\TradingAgents")
+from tradingagents.dataflows.a_stock.worker_runtime import InstanceLock, lock_is_held
+
+tmp = Path(tempfile.mkdtemp())
+holder = tmp / "holder.py"
+holder.write_text(
+    "import sys, time\n"
+    "sys.path.insert(0, r'F:\\chain\\TradingAgents')\n"
+    "from tradingagents.dataflows.a_stock.worker_runtime import InstanceLock\n"
+    "with InstanceLock('t_rec', lock_dir=sys.argv[1]):\n"
+    "    print('ready', flush=True)\n"
+    "    time.sleep(60)\n",
+    encoding="utf-8")
+lock_path = tmp / ".t_rec.lock"
+
+# 1. live holder
+p = subprocess.Popen([sys.executable, str(holder), str(tmp)],
+                     stdout=subprocess.PIPE, text=True)
+assert p.stdout.readline().strip() == "ready"
+real_pid = int(lock_path.read_text().strip())
+assert real_pid != p.pid, "expected trampoline pid != interpreter pid"
+assert lock_is_held(lock_path), "live holder but lock reported free"
+print(f"case1 live holder: PASS (trampoline {p.pid}, interpreter {real_pid}, lock held)")
+
+# 2. recycled PID: kill the whole tree, then write a *live* stranger's PID
+#    (this test's own parent) into the file -> must report free.
+subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)],
+               capture_output=True)
+time.sleep(1.0)
+lock_path.write_text(str(os.getppid()))
+assert not lock_is_held(lock_path), \
+    "holder tree dead but lock still held (or stranger's live PID fooled the probe)"
+print("case2 recycled PID (live stranger in file, holder dead): PASS (lock freed)")
+
+for f in (lock_path, holder):
+    try:
+        f.unlink()
+    except OSError:
+        pass
+print("ALL PASS")

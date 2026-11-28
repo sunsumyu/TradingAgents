@@ -138,12 +138,21 @@ export default function NorthboundPanel({ data, rawMd }: Props) {
 
   return (
     <div className="h-full flex flex-col">
+      {/* Data-quality warning (frozen source etc.) */}
+      {data?.notice && (
+        <div className="flex items-start gap-2 px-4 py-1.5 border-b border-line bg-amber-500/10">
+          <span className="text-amber-500 text-xs leading-5">⚠</span>
+          <span className="text-[11px] text-amber-500 leading-5">{data.notice}</span>
+        </div>
+      )}
+
       {/* Today's readout */}
       {hasToday && (
         <div className="flex items-center gap-6 px-4 py-2 border-b border-line">
           <Readout label="沪股通" value={fmtYi(data.hgt_net_inflow)} />
           <Readout label="深股通" value={fmtYi(data.sgt_net_inflow)} />
           <Readout label="合计" value={fmtYi(data.hgt_net_inflow != null && data.sgt_net_inflow != null ? total : null)} />
+          <span className="ml-auto text-[10px] text-text-secondary">全市场沪深股通口径</span>
         </div>
       )}
 

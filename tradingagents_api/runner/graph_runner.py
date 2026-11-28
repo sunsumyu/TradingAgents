@@ -243,7 +243,7 @@ def _run_analysis(task_id: str, request: AnalyzeRequest):
                      MAX_ANALYSIS_MINUTES, len(selected))
 
         hb_thread = start_heartbeat(task, analysis_start, last_event_ts)
-        _emit_next_agent(task, list(selected))
+        emit_next_agent(task, list(selected))
 
         completed_keys: set[str] = set()
         timeout_event = threading.Event()

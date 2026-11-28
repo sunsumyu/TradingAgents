@@ -1,11 +1,13 @@
-"""融资融券数据中心 — 个股明细 + 市场统计。
+"""融资融券数据中心 — 个股明细 + 市场统计 + 板块（行业/概念）分布。
 
-Data source: akshare (上交所 / 深交所融资融券数据)
+Data source:
+    * akshare（上交所 / 深交所融资融券数据）— 个股明细 / 市场统计
+    * 东财 datacenter-web ``RPTA_WEB_BKJYMXN`` — 行业/概念板块两融分布
 
 Functions:
     get_margin_detail()          — 融资融券个股明细排行
     get_margin_market_stat()     — 融资融券市场统计（时间序列）
-    get_margin_industry()        — 融资融券行业分布（基于个股+板块映射）
+    get_margin_industry()        — 融资融券行业/概念分布（东财板块两融报表）
 """
 
 from __future__ import annotations
@@ -16,7 +18,13 @@ from typing import Any
 
 import pandas as pd
 
+from .eastmoney import _eastmoney_datacenter_all_pages
+
 logger = logging.getLogger(__name__)
+
+# 东财板块两融报表（2026-09-29 实测核实）：按「交易日 × 板块」一行，
+# BOARD_TYPE ∈ {财富通行业, 财富通概念, 财富通地域}。
+_BKJYMXN_REPORT = "RPTA_WEB_BKJYMXN"
 
 
 def _safe_akshare_call(fn_name: str, **kwargs) -> Any:
@@ -47,35 +55,79 @@ def _format_wan(val: float | None) -> str:
     return f"{val / 1e4:.2f}万"
 
 
-def get_margin_detail(market: str = "sh", curr_date: str = "") -> str:
-    """融资融券个股明细排行。
+def build_margin_detail_data(
+    df: pd.DataFrame | None,
+    market_label: str,
+    total_count: int,
+) -> dict[str, Any]:
+    """Pure domain mapper: convert raw DataFrame into structured margin detail dict."""
+    if df is None or df.empty:
+        return {"items": [], "total": 0, "market": market_label}
+    items = []
+    for _, row in df.iterrows():
+        code = str(row.get("code", ""))
+        name = str(row.get("name", ""))
+        balance = float(row.get("margin_balance", 0) or 0)
+        buy = float(row.get("margin_buy", 0) or 0)
+        repay = float(row.get("margin_repay", 0) or 0)
+        net_buy = buy - repay
+        short_qty = float(row.get("short_qty", 0) or 0)
+        short_sell = float(row.get("short_sell", 0) or 0)
+        short_repay = float(row.get("short_repay", 0) or 0)
+        net_short = short_sell - short_repay
+        items.append({
+            "code": code,
+            "name": name,
+            "margin_balance": balance,
+            "margin_buy": buy,
+            "margin_repay": repay,
+            "net_buy": net_buy,
+            "short_qty": short_qty,
+            "short_sell": short_sell,
+            "short_repay": short_repay,
+            "net_short": net_short,
+        })
+    return {"items": items, "total": total_count, "market": market_label}
 
-    Args:
-        market: "sh" (沪市), "sz" (深市), "bj" (北交所)
-        curr_date: trade date YYYY-MM-DD, defaults to latest available
 
-    Returns markdown table::
-
-        # 融资融券明细 | 沪市 | 2026-09-02
-        序号 | 证券代码 | 证券简称 | 融资余额(亿) | 融资买入额(亿) | 融资偿还额(亿) |
-        净买入(亿) | 融券余量(万) | 融券卖出量(万) | 融券偿还量(万) | 净卖出(万)
-    """
+def format_margin_detail_markdown(data: dict[str, Any], date_str: str) -> str:
+    """Presentation adapter: render structured margin detail dict to markdown."""
     lines = ["# 融资融券明细"]
+    market_label = data.get("market", "")
+    lines.append(f"\n市场: {market_label}")
+    lines.append(f"日期: {date_str}")
+    items = data.get("items", [])
+    if not items:
+        lines.append(f"\n{market_label}近5日无融资融券明细数据。")
+        return "\n".join(lines)
+    lines.append(f"\n共 {data.get('total', len(items))} 只标的，展示前 {len(items)}")
+    lines.append(
+        "序号 | 证券代码 | 证券简称 | 融资余额(亿) | 融资买入(亿) | 融资偿还(亿) | "
+        "净买入(亿) | 融券余量 | 融券卖出 | 融券偿还 | 净卖出"
+    )
+    for idx, item in enumerate(items, 1):
+        lines.append(
+            f"  {idx} | {item['code']} | {item['name']} | "
+            f"{_format_yi(item['margin_balance'])} | {_format_yi(item['margin_buy'])} | {_format_yi(item['margin_repay'])} | "
+            f"{_format_yi(item['net_buy'])} | "
+            f"{_format_wan(item['short_qty'])} | {_format_wan(item['short_sell'])} | {_format_wan(item['short_repay'])} | {_format_wan(item['net_short'])}"
+        )
+    return "\n".join(lines)
 
+
+def get_margin_detail_structured(
+    market: str = "sh", curr_date: str = ""
+) -> tuple[dict[str, Any], str]:
+    """Dual-track entry for 融资融券明细: returns (structured_data, markdown)."""
     market_map = {"sh": "沪市", "sz": "深市", "bj": "北交所"}
     market_label = market_map.get(market, market)
-    lines.append(f"\n市场: {market_label}")
 
     if curr_date:
         ref_date = datetime.strptime(curr_date, "%Y-%m-%d")
     else:
         ref_date = datetime.now()
+    date_display = curr_date or ref_date.strftime("%Y-%m-%d")
 
-    # akshare date format: YYYYMMDD
-    ak_date = ref_date.strftime("%Y%m%d")
-    lines.append(f"日期: {curr_date or ref_date.strftime('%Y-%m-%d')}")
-
-    # 尝试获取数据，最多回溯5个交易日
     df = None
     for i in range(6):
         try_date = (ref_date - timedelta(days=i)).strftime("%Y%m%d")
@@ -86,16 +138,15 @@ def get_margin_detail(market: str = "sh", curr_date: str = "") -> str:
         elif market == "bj":
             df = _safe_akshare_call("stock_margin_detail_bse", date=try_date)
         else:
-            lines.append(f"\n不支持的市场: {market}")
-            return "\n".join(lines)
+            err_data = {"items": [], "total": 0, "market": market_label}
+            return err_data, f"# 融资融券明细\n\n市场: {market_label}\n日期: {date_display}\n\n不支持的市场: {market}"
         if df is not None and not df.empty:
             break
 
     if df is None or df.empty:
-        lines.append(f"\n{market_label}近5日无融资融券明细数据。")
-        return "\n".join(lines)
+        empty_data = {"items": [], "total": 0, "market": market_label}
+        return empty_data, format_margin_detail_markdown(empty_data, date_display)
 
-    # Normalize columns (SSE and SZSE have slightly different schemas)
     col_map = {}
     for col in df.columns:
         if "代码" in col:
@@ -118,65 +169,78 @@ def get_margin_detail(market: str = "sh", curr_date: str = "") -> str:
     if col_map:
         df = df.rename(columns=col_map)
 
-    # Sort by margin_balance descending, take top 50
     if "margin_balance" in df.columns:
         df = df.sort_values("margin_balance", ascending=False)
     df_top = df.head(50)
 
-    lines.append(f"\n共 {len(df)} 只标的，展示前 50")
+    structured = build_margin_detail_data(df_top, market_label, len(df))
+    md = format_margin_detail_markdown(structured, date_display)
+    return structured, md
+
+
+def get_margin_detail(market: str = "sh", curr_date: str = "") -> str:
+    """融资融券个股明细排行（向后兼容入口，返回 Markdown 字符串）。"""
+    _, md = get_margin_detail_structured(market=market, curr_date=curr_date)
+    return md
+
+
+def build_margin_market_stat_data(df_agg: pd.DataFrame | None) -> dict[str, Any]:
+    """Pure domain mapper: convert aggregated DataFrame to structured market stat dict."""
+    if df_agg is None or df_agg.empty:
+        return {"items": [], "total": 0}
+    items = []
+    for _, row in df_agg.iterrows():
+        date_str = str(row.get("date", ""))
+        if len(date_str) == 8:
+            date_str = f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:]}"
+        items.append({
+            "date": date_str,
+            "margin_balance": float(row.get("margin_balance", 0) or 0),
+            "margin_buy": float(row.get("margin_buy", 0) or 0),
+            "short_qty": float(row.get("short_qty", 0) or 0),
+            "short_balance": float(row.get("short_balance", 0) or 0),
+            "total_balance": float(row.get("total_balance", 0) or 0),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def format_margin_market_stat_markdown(data: dict[str, Any], market_label: str) -> str:
+    """Presentation adapter: render structured market stat dict to markdown."""
+    lines = ["# 融资融券市场统计"]
+    lines.append(f"\n市场: {market_label}")
+    items = data.get("items", [])
+    if not items:
+        lines.append("\n无有效数据。")
+        return "\n".join(lines)
+    lines.append(f"\n近 {len(items)} 个交易日")
     lines.append(
-        "序号 | 证券代码 | 证券简称 | 融资余额(亿) | 融资买入(亿) | 融资偿还(亿) | "
-        "净买入(亿) | 融券余量 | 融券卖出 | 融券偿还 | 净卖出"
+        "日期 | 融资余额(亿) | 融资买入(亿) | 融券余量(万) | "
+        "融券余量金额(亿) | 融资融券余额(亿)"
     )
-
-    for idx, (_, row) in enumerate(df_top.iterrows(), 1):
-        code = str(row.get("code", row.get(df.columns[1], "")))
-        name = str(row.get("name", row.get(df.columns[2], "")))
-
-        balance = row.get("margin_balance", 0) or 0
-        buy = row.get("margin_buy", 0) or 0
-        repay = row.get("margin_repay", 0) or 0
-        net_buy = balance - (balance - buy + repay) if False else buy - repay
-
-        short_qty = row.get("short_qty", 0) or 0
-        short_sell = row.get("short_sell", 0) or 0
-        short_repay = row.get("short_repay", 0) or 0
-        net_short = short_sell - short_repay
-
+    for item in items:
         lines.append(
-            f"  {idx} | {code} | {name} | "
-            f"{_format_yi(balance)} | {_format_yi(buy)} | {_format_yi(repay)} | "
-            f"{_format_yi(net_buy)} | "
-            f"{_format_wan(short_qty)} | {_format_wan(short_sell)} | {_format_wan(short_repay)} | {_format_wan(net_short)}"
+            f"  {item['date']} | "
+            f"{_format_yi(item['margin_balance'])} | "
+            f"{_format_yi(item['margin_buy'])} | "
+            f"{int(item['short_qty']):,} | "
+            f"{_format_yi(item['short_balance'])} | "
+            f"{_format_yi(item['total_balance'])}"
         )
-
     return "\n".join(lines)
 
 
-def get_margin_market_stat(market: str = "total", curr_date: str = "") -> str:
-    """融资融券市场统计（时间序列）。
-
-    Args:
-        market: "total" (全市场), "sh" (沪市), "sz" (深市)
-        curr_date: end date YYYY-MM-DD
-
-    Returns markdown table::
-
-        # 融资融券市场统计 | 全市场
-        日期 | 融资余额(亿) | 融资买入额(亿) | 融券余量(万) | 融券余量金额(亿) | 融资融券余额(亿)
-    """
-    lines = ["# 融资融券市场统计"]
-
+def get_margin_market_stat_structured(
+    market: str = "total", curr_date: str = ""
+) -> tuple[dict[str, Any], str]:
+    """Dual-track entry for 融资融券市场统计: returns (structured_data, markdown)."""
     market_map = {"total": "全市场", "sh": "沪市", "sz": "深市"}
     market_label = market_map.get(market, market)
-    lines.append(f"\n市场: {market_label}")
 
     if curr_date:
         ref_date = datetime.strptime(curr_date, "%Y-%m-%d")
     else:
         ref_date = datetime.now()
 
-    # 获取最近 60 个交易日
     start_date = (ref_date - timedelta(days=90)).strftime("%Y%m%d")
     end_date = ref_date.strftime("%Y%m%d")
 
@@ -198,12 +262,10 @@ def get_margin_market_stat(market: str = "total", curr_date: str = "") -> str:
         df_sz = None
 
     if df_sh is None and df_sz is None:
-        lines.append("\n近期无融资融券市场统计数据。")
-        return "\n".join(lines)
+        empty_data = {"items": [], "total": 0}
+        return empty_data, f"# 融资融券市场统计\n\n市场: {market_label}\n\n近期无融资融券市场统计数据。"
 
-    # 合并数据
     all_rows: list[dict] = []
-
     if df_sh is not None and not df_sh.empty:
         for _, row in df_sh.iterrows():
             all_rows.append({
@@ -229,10 +291,9 @@ def get_margin_market_stat(market: str = "total", curr_date: str = "") -> str:
             })
 
     if not all_rows:
-        lines.append("\n无有效数据。")
-        return "\n".join(lines)
+        empty_data = {"items": [], "total": 0}
+        return empty_data, format_margin_market_stat_markdown(empty_data, market_label)
 
-    # 按日期聚合
     df_all = pd.DataFrame(all_rows)
     if market == "total":
         df_agg = df_all.groupby("date").sum(numeric_only=True).reset_index()
@@ -240,67 +301,166 @@ def get_margin_market_stat(market: str = "total", curr_date: str = "") -> str:
         df_agg = df_all[df_all["market"] == market].drop(columns=["market"])
 
     df_agg = df_agg.sort_values("date").tail(30)
+    structured = build_margin_market_stat_data(df_agg)
+    md = format_margin_market_stat_markdown(structured, market_label)
+    return structured, md
 
-    lines.append(f"\n近 {len(df_agg)} 个交易日")
-    lines.append(
-        "日期 | 融资余额(亿) | 融资买入(亿) | 融券余量(万) | "
-        "融券余量金额(亿) | 融资融券余额(亿)"
-    )
 
-    for _, row in df_agg.iterrows():
-        date_str = str(row.get("date", ""))
-        # Normalize date format
-        if len(date_str) == 8:
-            date_str = f"{date_str[:4]}-{date_str[4:6]}-{date_str[6:]}"
-        lines.append(
-            f"  {date_str} | "
-            f"{_format_yi(row.get('margin_balance', 0))} | "
-            f"{_format_yi(row.get('margin_buy', 0))} | "
-            f"{int(row.get('short_qty', 0)):,} | "
-            f"{_format_yi(row.get('short_balance', 0))} | "
-            f"{_format_yi(row.get('total_balance', 0))}"
+def get_margin_market_stat(market: str = "total", curr_date: str = "") -> str:
+    """融资融券市场统计（向后兼容入口，返回 Markdown 字符串）。"""
+    _, md = get_margin_market_stat_structured(market=market, curr_date=curr_date)
+    return md
+
+
+def build_margin_industry_data(
+    top_rows: list[dict[str, Any]],
+    board_type_label: str,
+    latest_date: str,
+    total_count: int,
+    total_fin: float,
+) -> dict[str, Any]:
+    """Pure domain mapper: convert raw eastmoney report rows to structured margin industry dict."""
+    def _to_float(v: Any) -> float:
+        try:
+            return float(v or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    items = []
+    for r in top_rows:
+        fin = _to_float(r.get("FIN_BALANCE"))
+        loan = _to_float(r.get("LOAN_BALANCE"))
+        margin = _to_float(r.get("MARGIN_BALANCE"))
+        ratio = _to_float(r.get("FIN_BALANCE_RATIO"))
+        name = str(r.get("BOARD_NAME", "-"))
+        items.append({
+            "board_code": "",
+            "industry": name,
+            "name": name,
+            "margin_balance": fin,
+            "margin_ratio_pct": round(fin / total_fin * 100, 2) if total_fin else 0.0,
+            "short_balance": loan,
+            "total_balance": margin,
+            "market_cap_ratio_pct": ratio,
+        })
+    return {
+        "items": items,
+        "board_type": board_type_label,
+        "date": latest_date,
+        "total": total_count,
+    }
+
+
+def format_margin_industry_markdown(
+    data: dict[str, Any],
+    report_name: str,
+    latest_date: str,
+    day_count: int,
+    label: str,
+) -> str:
+    """Presentation adapter: render structured margin industry dict to markdown."""
+    items = data.get("items", [])
+    if not items:
+        return (
+            f"# 融资融券{label}分布 | 暂无数据\n\n"
+            f"⚠️ 东财 {report_name} 暂无数据"
+            "（可能为非交易日或接口 9701 繁忙，可稍后重试）。"
         )
-
+    lines = [
+        f"# 融资融券{label}分布 | {latest_date}",
+        f"# Source: 东财 datacenter {report_name}",
+        f"# Retrieved: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+        f"# 共 {day_count} 个{label}板块（按融资余额降序，展示前 {len(items)}）",
+        "",
+        "板块 | 融资余额(亿) | 融资余额占比% | 融券余额(亿) | 两融余额(亿) | 占流通市值比%",
+    ]
+    for item in items:
+        lines.append(
+            " | ".join([
+                item["name"],
+                f"{item['margin_balance'] / 1e8:.2f}",
+                f"{item['margin_ratio_pct']:.2f}",
+                f"{item['short_balance'] / 1e8:.2f}",
+                f"{item['total_balance'] / 1e8:.2f}",
+                f"{item['market_cap_ratio_pct']:.2f}",
+            ])
+        )
     return "\n".join(lines)
 
 
-def get_margin_industry(curr_date: str = "") -> str:
-    """融资融券行业分布（简化版：基于个股融资融券余额 × 行业分类）。
+def get_margin_industry_structured(
+    curr_date: str = "",
+    board_type: str = "industry",
+    page_size: int = 200,
+) -> tuple[dict[str, Any], str]:
+    """Dual-track entry for 融资融券板块分布: returns (structured_data, markdown)."""
+    want = "财富通行业" if board_type == "industry" else "财富通概念"
+    label = "行业" if board_type == "industry" else "概念"
+    filter_str = f"(TRADE_DATE<='{curr_date}')" if curr_date else ""
+    try:
+        rows = _eastmoney_datacenter_all_pages(
+            _BKJYMXN_REPORT,
+            filter_str=filter_str,
+            page_size=500,
+            sort_columns="TRADE_DATE",
+            sort_types="-1",
+            max_pages=4,
+        )
+    except Exception as e:  # noqa: BLE001 — network/parse failure degrades to a notice
+        logger.warning("RPTA_WEB_BKJYMXN fetch failed: %s", e)
+        rows = []
 
-    注：akshare 无直接的融资融券行业分布接口，本函数通过
-    stock_margin_detail_sse + stock_board_industry_name_em 聚合计算。
+    if not rows:
+        when = f"≤ {curr_date}" if curr_date else "最新"
+        empty_data = {"items": [], "board_type": label, "date": curr_date, "total": 0}
+        md = (
+            f"# 融资融券{label}分布 | 暂无数据\n\n"
+            f"⚠️ 东财 {_BKJYMXN_REPORT} 在 {when} 交易日无数据"
+            "（可能为非交易日或接口 9701 繁忙，可稍后重试）。"
+        )
+        return empty_data, md
 
-    Returns markdown table::
+    latest = max(str(r.get("TRADE_DATE", ""))[:10] for r in rows)
+    day_rows = [
+        r
+        for r in rows
+        if str(r.get("TRADE_DATE", ""))[:10] == latest and r.get("BOARD_TYPE") == want
+    ]
 
-        # 融资融券行业分布
-        行业 | 融资余额占比% | 融券余额占比%
-    """
-    lines = ["# 融资融券行业分布"]
+    def _to_float(v: Any) -> float:
+        try:
+            return float(v or 0)
+        except (TypeError, ValueError):
+            return 0.0
 
-    if curr_date:
-        ref_date = datetime.strptime(curr_date, "%Y-%m-%d")
-    else:
-        ref_date = datetime.now()
+    day_rows.sort(key=lambda r: _to_float(r.get("FIN_BALANCE")), reverse=True)
+    total_fin = sum(_to_float(r.get("FIN_BALANCE")) for r in day_rows) or 1.0
+    top = day_rows[: max(1, page_size)]
 
-    ak_date = ref_date.strftime("%Y%m%d")
+    structured = build_margin_industry_data(
+        top_rows=top,
+        board_type_label=label,
+        latest_date=latest,
+        total_count=len(day_rows),
+        total_fin=total_fin,
+    )
+    md = format_margin_industry_markdown(
+        data=structured,
+        report_name=_BKJYMXN_REPORT,
+        latest_date=latest,
+        day_count=len(day_rows),
+        label=label,
+    )
+    return structured, md
 
-    # 获取沪市融资融券明细
-    df_margin = _safe_akshare_call("stock_margin_detail_sse", date=ak_date)
-    if df_margin is None or df_margin.empty:
-        lines.append("\n无融资融券数据。")
-        return "\n".join(lines)
 
-    # 获取行业板块成分股
-    industry_df = _safe_akshare_call("stock_board_industry_name_em")
-    if industry_df is None or industry_df.empty:
-        lines.append("\n无行业板块数据。")
-        return "\n".join(lines)
-
-    # 简化实现：标记数据来源限制
-    lines.append(f"\n日期: {curr_date or ref_date.strftime('%Y-%m-%d')}")
-    lines.append(f"融资融券标的数: {len(df_margin)}")
-    lines.append(f"行业板块数: {len(industry_df)}")
-    lines.append("\n注：行业分布需聚合计算，当前为数据概览。")
-    lines.append("完整行业分布将在后续版本通过东财 datacenter 接口实现。")
-
-    return "\n".join(lines)
+def get_margin_industry(
+    curr_date: str = "",
+    board_type: str = "industry",
+    page_size: int = 200,
+) -> str:
+    """融资融券板块分布（向后兼容入口，返回 Markdown 字符串）。"""
+    _, md = get_margin_industry_structured(
+        curr_date=curr_date, board_type=board_type, page_size=page_size
+    )
+    return md

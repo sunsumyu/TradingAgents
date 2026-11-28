@@ -5,9 +5,12 @@
  * conversion, and the tombstone queue (localStorage-backed).
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import {
   toServerCondition,
+  checkServerAlerts,
+  describeServerAlert,
+  isServerOnlyCondition,
   fromServerCondition,
   buildSyncPayload,
   fromServerAlerts,
@@ -166,5 +169,65 @@ describe("tombstone queue", () => {
   it("corrupted storage falls back to empty", () => {
     localStorage.setItem("tradingagents_alert_tombstones", "not json");
     expect(loadTombstones()).toEqual([]);
+  });
+});
+
+
+describe("server-only conditions (Phase 17.02)", () => {
+  it("classifies price conditions as local, everything else as server-only", () => {
+    expect(isServerOnlyCondition("above")).toBe(false);
+    expect(isServerOnlyCondition("below")).toBe(false);
+    expect(isServerOnlyCondition("volume_above")).toBe(true);
+    expect(isServerOnlyCondition("indicator_below")).toBe(true);
+    expect(isServerOnlyCondition("cross_above")).toBe(true);
+  });
+
+  it("round-trips server conditions through fromServerCondition", () => {
+    expect(fromServerCondition("price_above")).toBe("above");
+    expect(isServerOnlyCondition(fromServerCondition("price_above"))).toBe(false);
+    expect(isServerOnlyCondition(fromServerCondition("cross_below"))).toBe(true);
+  });
+
+  it("describes server alerts in human-readable notifications", () => {
+    const vol = describeServerAlert({
+      id: "a", ticker: "600519", condition: "volume_above", threshold: 50000,
+      indicator: null, message: "", enabled: true, triggered: true,
+      created_at: 0, triggered_at: null, updated_at: 0,
+    });
+    expect(vol.title).toContain("600519");
+    expect(vol.body).toContain("50000");
+
+    const cross = describeServerAlert({
+      id: "b", ticker: "600519", condition: "cross_above", threshold: 0,
+      indicator: "MA20", message: "", enabled: true, triggered: true,
+      created_at: 0, triggered_at: null, updated_at: 0,
+    });
+    expect(cross.title).toContain("上穿");
+    expect(cross.body).toContain("MA20");
+  });
+
+  it("checkServerAlerts posts price+volume and returns the payload", async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    const fetchStub = (async (url: string, init?: RequestInit) => {
+      calls.push({ url, body: JSON.parse(String(init?.body)) });
+      return new Response(
+        JSON.stringify({ triggered: [], unevaluated: [] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as unknown as typeof fetch;
+    vi.stubGlobal("fetch", fetchStub);
+    const result = await checkServerAlerts("600519", 1850.0, 42000);
+    expect(result).toEqual({ triggered: [], unevaluated: [] });
+    expect(calls[0].url).toContain("/api/alerts/check");
+    expect(calls[0].body).toEqual({ ticker: "600519", price: 1850.0, volume: 42000 });
+  });
+
+  it("checkServerAlerts returns null on failure (local-first continues)", async () => {
+    vi.stubGlobal("fetch", (async () => new Response("err", { status: 500 })) as unknown as typeof fetch);
+    expect(await checkServerAlerts("600519", 1850.0, 0)).toBeNull();
+    vi.stubGlobal("fetch", (async () => {
+      throw new TypeError("network down");
+    }) as unknown as typeof fetch);
+    expect(await checkServerAlerts("600519", 1850.0, 0)).toBeNull();
   });
 });

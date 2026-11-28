@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import date, timedelta
 from typing import Any
 
 import requests
@@ -121,10 +122,28 @@ _YF_MINUTE_PERIOD_CAP = {
 
 MINUTE_BAR_LIMIT = 2000  # A 股分钟线上限（60min: ~2 年，30min: ~1 年，15min: ~6 个月）
 
+# Archives imported long ago (e.g. a one-off 2020-2022 dump) must not satisfy
+# the local fast path — otherwise fresh-source supplements never run and
+# charts silently render years-old bars. 10 calendar days covers long holidays.
+MINUTE_STALE_AFTER_DAYS = 10
+
 
 def is_minute_interval(interval: str | None) -> bool:
     """Return True if ``interval`` names a supported minute granularity."""
     return interval in MINUTE_TDX_FREQUENCY
+
+
+def _minute_archive_is_stale(bars: list[dict[str, Any]]) -> bool:
+    """True when the newest archived minute bar is older than the stale cutoff.
+
+    Compares ISO ``YYYY-MM-DD`` prefixes, so a missing/malformed date sorts
+    below the cutoff and conservatively counts as stale.
+    """
+    if not bars:
+        return False
+    newest = max(str(b.get("date", ""))[:10] for b in bars)
+    cutoff = (date.today() - timedelta(days=MINUTE_STALE_AFTER_DAYS)).isoformat()
+    return newest < cutoff
 
 
 def fetch_minute_astock(
@@ -135,9 +154,11 @@ def fetch_minute_astock(
     """Fetch minute OHLCV bars for an A-share symbol.
 
     Strategy:
-      1. Query local PG archive (data_history) for the exact interval
+      1. Query local archive (TDengine/PG) for the exact interval — only
+         trusted when it is both full and recent (see MINUTE_STALE_AFTER_DAYS)
       2. If not enough, aggregate from 1min data in PG
-      3. For 60m: supplement with fresh Sina data
+      3. For 60m: supplement with fresh Sina data; a stale archive is
+         replaced outright when fresh data comes back
       4. Fall back to mootdx if local archive is empty
     """
     code = symbol.split(".")[0].zfill(6)
@@ -146,19 +167,30 @@ def fetch_minute_astock(
 
     # Try local archive for the exact interval
     local_bars = _fetch_local_minute(code, interval_label, bar_count)
-    if len(local_bars) >= bar_count:
+    archive_stale = _minute_archive_is_stale(local_bars)
+    if len(local_bars) >= bar_count and not archive_stale:
         return local_bars[:bar_count]
 
     # If we have 1min data in PG, aggregate to target interval
     if interval_min > 1:
         aggregated = _aggregate_local_minutes(code, interval_min, bar_count)
-        if len(aggregated) >= bar_count:
+        if len(aggregated) >= bar_count and not _minute_archive_is_stale(aggregated):
             return aggregated[:bar_count]
-        local_bars = aggregated
+        if len(aggregated) > len(local_bars):
+            local_bars = aggregated
+            archive_stale = _minute_archive_is_stale(local_bars)
 
-    # For 60m: supplement with fresh Sina data
+    # For 60m: supplement with fresh Sina data (also rescues a stale archive)
     if frequency_code == MINUTE_TDX_FREQUENCY.get("60m"):
-        fresh = _fetch_fresh_60min(code, bar_count - len(local_bars))
+        want = bar_count if archive_stale else bar_count - len(local_bars)
+        fresh = _fetch_fresh_60min(code, want)
+        if archive_stale:
+            # A years-old archive (e.g. 2020-2022 import) would only add a
+            # time gap in front of the fresh window — drop it when fresh
+            # data came back; keep the old bars as a last resort.
+            if fresh:
+                return fresh[-bar_count:]
+            return local_bars[-bar_count:]
         seen = {b["date"] for b in local_bars}
         for b in fresh:
             if b["date"] not in seen:
@@ -555,11 +587,33 @@ def fetch_fund_flow_data(
         from tradingagents.dataflows.interface import route_to_vendor
         from .parsers import parse_fund_flow_text, parse_northbound_text
 
-        ff_text = route_to_vendor("get_fund_flow", ticker, date, True)
-        ff_parsed = parse_fund_flow_text(ff_text) if ff_text else {}
+        # Prefer direct dual-track structured dataflows to avoid fragile text parsing
+        ff_parsed = {}
+        try:
+            from tradingagents.dataflows.a_stock import get_fund_flow_structured
+            ff_data, _ = get_fund_flow_structured(ticker, date, True)
+            if ff_data and ff_data.get("dates"):
+                ff_parsed = ff_data
+        except Exception:
+            pass
+        if not ff_parsed:
+            ff_text = route_to_vendor("get_fund_flow", ticker, date, True)
+            ff_parsed = parse_fund_flow_text(ff_text) if ff_text else {}
 
-        nb_text = route_to_vendor("get_northbound_flow", date, True)
-        nb_parsed = parse_northbound_text(nb_text) if nb_text else {}
+        nb_parsed = {}
+        try:
+            from tradingagents.dataflows.a_stock import get_northbound_flow_structured
+            nb_data, _ = get_northbound_flow_structured(date, True)
+            if nb_data and nb_data.get("history"):
+                nb_parsed = {
+                    "dates": [d["date"] for d in nb_data["history"]],
+                    "values": [round(float(d["hgt"]) + float(d["sgt"]), 2) for d in nb_data["history"]],
+                }
+        except Exception:
+            pass
+        if not nb_parsed:
+            nb_text = route_to_vendor("get_northbound_flow", date, True)
+            nb_parsed = parse_northbound_text(nb_text) if nb_text else {}
 
         if not ff_parsed.get("dates"):
             return None

@@ -47,6 +47,10 @@ async function handle<T>(res: Response): Promise<T> {
     } catch {
       /* not JSON */
     }
+    if (res.status === 429) {
+      const retryAfter = res.headers.get("Retry-After");
+      if (retryAfter) detail += `（建议等待 ${retryAfter} 秒后再试）`;
+    }
     throw new Error(detail);
   }
   return res.json() as Promise<T>;
@@ -526,6 +530,39 @@ export const api = {
     if (params.refresh) sp.set("refresh", "true");
     const resp = await fetch(`${BASE_URL}/api/stock-list?${sp.toString()}`, { signal });
     return handle<import("./types").StockListResponse>(resp);
+  },
+
+  /** GET /api/global-quotes — 港股/美股行情分页（服务端搜索/筛选/排序，Phase 17.37）。 */
+  async getGlobalQuotes(
+    params: {
+      market: "hk" | "us";
+      board?: string;
+      q?: string;
+      sort?: string;
+      order?: "asc" | "desc";
+      page?: number;
+      page_size?: number;
+      refresh?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<import("./types").GlobalQuotesResponse> {
+    const sp = new URLSearchParams();
+    sp.set("market", params.market);
+    if (params.board) sp.set("board", params.board);
+    if (params.q) sp.set("q", params.q);
+    if (params.sort) sp.set("sort", params.sort);
+    if (params.order) sp.set("order", params.order);
+    if (params.page != null) sp.set("page", String(params.page));
+    if (params.page_size != null) sp.set("page_size", String(params.page_size));
+    if (params.refresh) sp.set("refresh", "true");
+    const resp = await fetch(`${BASE_URL}/api/global-quotes?${sp.toString()}`, { signal });
+    return handle<import("./types").GlobalQuotesResponse>(resp);
+  },
+
+  /** GET /api/global-indices — 全球指数快照（美股三大 + 港股三 + A 股四，Phase 17.39）。 */
+  async getGlobalIndices(signal?: AbortSignal): Promise<import("./types").GlobalIndicesResponse> {
+    const resp = await fetch(`${BASE_URL}/api/global-indices`, { signal });
+    return handle<import("./types").GlobalIndicesResponse>(resp);
   },
 
   /** Phase 8: Market Overview — full market dashboard data. */

@@ -106,6 +106,23 @@ def get_macro_gdp() -> dict[str, Any]:
     }
 
 
+def _latest_slice(df, limit: int = 20):
+    """金十物价序列按日期升序返回全量历史；排序后取最新 ``limit`` 条.
+
+    直接 ``_df_to_records(df)`` 的 ``head(limit)`` 会截到最老的 20 条
+    （1996-1997），与「月度/年度最新读数」语义相反。
+    """
+    if df is None or df.empty:
+        return df
+    date_col = next((c for c in df.columns if str(c).strip() == "日期"), None)
+    if date_col is None:
+        return df
+    try:
+        return df.sort_values(date_col).tail(limit)
+    except Exception:  # noqa: BLE001 — 排序失败退回原序
+        return df
+
+
 def get_macro_cpi() -> dict[str, Any]:
     """CPI 消费者物价指数。
 
@@ -113,8 +130,8 @@ def get_macro_cpi() -> dict[str, Any]:
     """
     import akshare as ak
 
-    monthly = _safe_call(ak.macro_china_cpi_monthly)
-    yearly = _safe_call(ak.macro_china_cpi_yearly)
+    monthly = _latest_slice(_safe_call(ak.macro_china_cpi_monthly))
+    yearly = _latest_slice(_safe_call(ak.macro_china_cpi_yearly))
 
     return {
         "monthly": _df_to_records(monthly),

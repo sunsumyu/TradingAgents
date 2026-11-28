@@ -19,14 +19,13 @@ interface Props {
 const COLUMNS: FeatureColumn[] = [
   { key: "code", label: "代码", unit: "text", format: "text" },
   { key: "name", label: "名称", unit: "text", format: "text" },
-  { key: "industry", label: "行业", unit: "text", format: "text" },
-  { key: "inst_count", label: "机构数", unit: "count", format: "int" },
-  { key: "shares_wan", label: "持仓(万股)", unit: "万股", format: "float2" },
-  { key: "market_value_wan", label: "市值(万元)", unit: "万元", format: "float2" },
-  { key: "total_pct", label: "占总股本", unit: "percent", format: "float2" },
-  { key: "float_pct", label: "占流通A股", unit: "percent", format: "float2" },
-  { key: "change_wan", label: "较上期", unit: "万股", format: "signed" },
-  { key: "position_type", label: "仓位类型", unit: "text", format: "text" },
+  { key: "holder", label: "股东名称", unit: "text", format: "text" },
+  { key: "holder_type", label: "股东类型", unit: "text", format: "text" },
+  { key: "shares", label: "持股数量", unit: "股", format: "int" },
+  { key: "shares_change", label: "数量变化", unit: "股", format: "signed" },
+  { key: "change_pct", label: "变化比例", unit: "percent", format: "float2" },
+  { key: "change_dir", label: "变动", unit: "text", format: "text" },
+  { key: "float_value", label: "流通市值", unit: "元", format: "int" },
 ];
 
 export default function InstitutionalHoldPanel({ data, rawMd }: Props) {

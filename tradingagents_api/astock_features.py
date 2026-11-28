@@ -22,6 +22,7 @@ Pydantic payloads land in tickets 5.02+.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from typing import Any, Callable
 
 from pydantic import BaseModel, Field
@@ -165,6 +166,7 @@ class NorthboundData(BaseModel):
     hgt_net_inflow: float | None = Field(default=None, description="沪股通当日净流入(亿)")
     sgt_net_inflow: float | None = Field(default=None, description="深股通当日净流入(亿)")
     history: list[NorthboundDay] = Field(default_factory=list)
+    notice: str | None = Field(default=None, description="数据质量提示（如数据源冻结值）")
 
 
 class ConceptBlockItem(BaseModel):
@@ -510,7 +512,7 @@ def _parse_dragon_tiger(
                 continue
 
             # Skip header/separator rows
-            if stripped.startswith("日期 |") or stripped.startswith("营业部 |"):
+            if stripped.startswith("日期 |") or stripped.startswith("营业部"):
                 continue
             if stripped.startswith("---") or not stripped:
                 continue
@@ -606,7 +608,7 @@ def _parse_northbound(
                 sgt_close = _f(m.group(2).replace("N/A", ""))
                 continue
 
-            # History row: "2026-08-19: HGT=-9.28 SGT=379.75 Total=370.47"
+            # History row format 1: "2026-08-19: HGT=-9.28 SGT=379.75 Total=370.47"
             m = re.match(
                 r"^(\d{4}-\d{2}-\d{2}):\s*HGT\s*=\s*(-?[\d,.]+)\s+SGT\s*=\s*(-?[\d,.]+)",
                 stripped,
@@ -617,13 +619,36 @@ def _parse_northbound(
                     history.append(NorthboundDay(date=m.group(1), hgt=h, sgt=s))
                 continue
 
+            # History row format 2 (pipe-delimited): "2026-08-19 | -9.28 | 379.75 | 370.47"
+            if "|" in stripped:
+                parts = [p.strip() for p in stripped.split("|")]
+                if len(parts) >= 3:
+                    m_date = re.match(r"^(\d{4}-\d{2}-\d{2})$", parts[0])
+                    if m_date:
+                        h, s = _f(parts[1]), _f(parts[2])
+                        if h is not None and s is not None:
+                            history.append(NorthboundDay(date=m_date.group(1), hgt=h, sgt=s))
+                            continue
+
     except Exception as exc:
         logger.warning("northbound parser failed: %s", exc)
+
+    # Frozen-source detection: 同花顺 hsgtApi stopped publishing real northbound
+    # net-buy figures after the 2024-08 disclosure rule change and now returns
+    # the same snapshot for every day. Flag it so the panel can warn instead of
+    # rendering N identical bars as if they were real daily flows.
+    notice: str | None = None
+    if len(history) >= 3 and len({(d.hgt, d.sgt) for d in history}) == 1:
+        notice = (
+            "数据源已停止更新北向净买额（2024-08 披露规则调整），当前返回冻结残留值"
+            "（历史各日数值完全相同），以下数据仅供参考；口径为全市场沪深股通，非个股数据"
+        )
 
     return {
         "hgt_net_inflow": hgt_close,
         "sgt_net_inflow": sgt_close,
         "history": [d.model_dump() for d in history],
+        "notice": notice,
     }
 
 
@@ -975,6 +1000,14 @@ def _cell(values: list[str], idx: int) -> str:
     return values[idx] if 0 <= idx < len(values) else ""
 
 
+def _title_segment(md: str) -> str:
+    """``# 标题 | 段2 | 段3`` → 最后一段管道文本（如 ``近一月``）；无管道 → 空。"""
+    first = md.strip().splitlines()[0] if md.strip() else ""
+    if "|" not in first:
+        return ""
+    return first.split("|")[-1].strip()
+
+
 def _num(text: str) -> float | None:
     """Parse a numeric cell, tolerating %, commas and 万/亿 suffixes."""
     if text is None:
@@ -1018,14 +1051,22 @@ def _parse_block_trade_detail(
 def _parse_block_trade_industry(
     md: str, ticker: str, date: str, params: dict[str, Any]
 ) -> dict[str, Any]:
-    """大宗交易行业分布 → 行业 | 溢折价率(%) | 成交金额(万) | 成交次数."""
+    """大宗交易活跃股统计 → 序号 | 代码 | 简称 | 最新价 | 涨跌幅(%) |
+    最近上榜日 | 上榜次数 | 溢价次数 | 折价次数 | 总成交额(万) | 折溢率(%)."""
     _, rows = _md_table_rows(md)
     items = [
         {
-            "industry": _cell(r, 0),
-            "premium_pct": _num(_cell(r, 1)),
-            "amount_wan": _num(_cell(r, 2)),
-            "count": _num(_cell(r, 3)),
+            "index": _num(_cell(r, 0)),
+            "code": _cell(r, 1),
+            "name": _cell(r, 2),
+            "price": _num(_cell(r, 3)),
+            "change_pct": _num(_cell(r, 4)),
+            "last_date": _cell(r, 5),
+            "times": _num(_cell(r, 6)),
+            "premium_times": _num(_cell(r, 7)),
+            "discount_times": _num(_cell(r, 8)),
+            "amount_wan": _num(_cell(r, 9)),
+            "premium_pct": _num(_cell(r, 10)),
         }
         for r in rows
     ]
@@ -1111,27 +1152,28 @@ def _parse_earnings_express(
 def _parse_analyst_rating(
     md: str, ticker: str, date: str, params: dict[str, Any]
 ) -> dict[str, Any]:
-    """分析师评级.
+    """分析师评级（东财盈利预测报表）.
 
-    序号 | 报告日期 | 证券代码 | 证券简称 | 评级 | 评级变化 | 目标价 |
-    EPS实际值 | T年度 | T+1年 | T+2年 | 标题 | 研究机构
+    序号 | 证券代码 | 证券简称 | 研报数 | 综合评级 | 买入 | 增持 | 中性 | 减持 |
+    卖出 | {年度}预测EPS ...
     """
     _, rows = _md_table_rows(md)
     items = [
         {
             "index": _num(_cell(r, 0)),
-            "report_date": _cell(r, 1),
-            "code": _cell(r, 2),
-            "name": _cell(r, 3),
-            "rating": _cell(r, 4),
-            "rating_change": _cell(r, 5),
-            "target_price": _num(_cell(r, 6)),
-            "eps_actual": _num(_cell(r, 7)),
-            "eps_t": _num(_cell(r, 8)),
-            "eps_t1": _num(_cell(r, 9)),
-            "eps_t2": _num(_cell(r, 10)),
-            "title": _cell(r, 11),
-            "institution": _cell(r, 12),
+            "code": _cell(r, 1),
+            "name": _cell(r, 2),
+            "report_count": _num(_cell(r, 3)),
+            "overall_rating": _cell(r, 4),
+            "buy": _num(_cell(r, 5)),
+            "overweight": _num(_cell(r, 6)),
+            "neutral": _num(_cell(r, 7)),
+            "underweight": _num(_cell(r, 8)),
+            "sell": _num(_cell(r, 9)),
+            "eps_t": _num(_cell(r, 10)),
+            "eps_t1": _num(_cell(r, 11)),
+            "eps_t2": _num(_cell(r, 12)),
+            "eps_t3": _num(_cell(r, 13)),
         }
         for r in rows
     ]
@@ -1345,6 +1387,2996 @@ def _parse_convert_bond_list(
         for r in rows
     ]
     return {"items": items, "total": len(items)}
+
+
+def _extract_report_date(md: str, fallback: str = "") -> str:
+    """从 ``# 标题 | YYYY-MM-DD`` 头部提取报告期/锚定日期。"""
+    import re
+
+    # 允许标题中日期前出现多段管道字段（如 "# 期权龙虎榜 | 159919 | 2026-09-30"）
+    m = re.search(r"#\s*(?:[^|\n]*\|)+\s*(\d{4}-\d{2}-\d{2})", md)
+    return m.group(1) if m else fallback
+
+
+def _extract_year(md: str) -> str:
+    """从 ``# 标题 | YYYY`` 头部提取统计年度。"""
+    import re
+
+    first = md.strip().splitlines()[0] if md.strip() else ""
+    m = re.search(r"\|\s*(\d{4})\s*$", first)
+    return m.group(1) if m else ""
+
+
+
+def _parse_goodwill_market(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """A股商誉市场概况（Phase 15.01，东财 RPT_GOODWILL_MARKETSTATISTICS）.
+
+    表头: 报告期 | 商誉(亿) | 商誉减值(亿) | 净资产(亿) | 商誉占净资产比例% |
+    商誉减值占净资产比例% | 净利润规模(亿) | 商誉减值占净利润比例%
+    金额字段为亿元，比例字段为百分数。
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        rd = _clean_cell(_cell(r, 0))
+        if not rd or rd == "-" or rd == "报告期":
+            continue
+        items.append({
+            "report_date": rd,
+            "goodwill_yi": _num(_cell(r, 1)),
+            "goodwill_change_yi": _num(_cell(r, 2)),
+            "net_assets_yi": _num(_cell(r, 3)),
+            "goodwill_ratio_pct": _num(_cell(r, 4)),
+            "impairment_ratio_pct": _num(_cell(r, 5)),
+            "net_profit_yi": _num(_cell(r, 6)),
+            "impairment_profit_ratio_pct": _num(_cell(r, 7)),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_goodwill_industry(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """行业商誉（Phase 15.01，东财 RPT_GOODWILL_INDUSTATISTICS）.
+
+    表头: 行业 | 公司家数 | 商誉(亿) | 净资产(亿) | 商誉占净资产比例% | 净利润(亿)
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        name = _clean_cell(_cell(r, 0))
+        if not name or name == "-" or name == "行业":
+            continue
+        items.append({
+            "industry": name,
+            "company_count": _num(_cell(r, 1)),
+            "goodwill_yi": _num(_cell(r, 2)),
+            "net_assets_yi": _num(_cell(r, 3)),
+            "goodwill_ratio_pct": _num(_cell(r, 4)),
+            "net_profit_yi": _num(_cell(r, 5)),
+        })
+    return {
+        "items": items,
+        "report_date": _extract_report_date(md, date),
+        "total": len(items),
+    }
+
+
+def _parse_goodwill_stock(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """个股商誉明细（Phase 15.01，东财 RPT_GOODWILL_STOCKDETAILS）.
+
+    表头: 代码 | 简称 | 市场 | 商誉(亿) | 上年商誉(亿) | 商誉占净资产比例% |
+    净利润(亿) | 净利润同比% | 公告日期
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-" or code == "代码":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "market": _clean_cell(_cell(r, 2)),
+            "goodwill_yi": _num(_cell(r, 3)),
+            "goodwill_prev_yi": _num(_cell(r, 4)),
+            "goodwill_ratio_pct": _num(_cell(r, 5)),
+            "net_profit_yi": _num(_cell(r, 6)),
+            "net_profit_yoy_pct": _num(_cell(r, 7)),
+            "notice_date": _cell(r, 8),
+        })
+    return {
+        "items": items,
+        "report_date": _extract_report_date(md, date),
+        "total": len(items),
+    }
+
+
+def _parse_goodwill_predict(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """商誉减值预期明细（Phase 15.01，东财 RPT_GOODWILL_STOCKPREDICT）.
+
+    表头: 代码 | 简称 | 行业 | 预告类型 | 预计净利润下限(亿) | 预计净利润上限(亿) |
+    业绩变动下限% | 业绩变动上限% | 最新商誉(亿) | 公告日期
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-" or code == "代码":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "industry": _clean_cell(_cell(r, 2)),
+            "predict_type": _clean_cell(_cell(r, 3)),
+            "netprofit_lower_yi": _num(_cell(r, 4)),
+            "netprofit_upper_yi": _num(_cell(r, 5)),
+            "change_lower_pct": _num(_cell(r, 6)),
+            "change_upper_pct": _num(_cell(r, 7)),
+            "newest_goodwill_yi": _num(_cell(r, 8)),
+            "notice_date": _cell(r, 9),
+        })
+    return {
+        "items": items,
+        "report_date": _extract_report_date(md, date),
+        "total": len(items),
+    }
+
+
+def _parse_shareholder_meeting(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """股东大会（Phase 15.01，东财 RPT_GENERALMEETING_DETAIL）.
+
+    表头: 代码 | 简称 | 会议名称 | 类型 | 股权登记日 | 现场会日 | 网络投票起 |
+    网络投票止 | 公告日期 | 状态
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-" or code == "代码":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "meeting_title": _clean_cell(_cell(r, 2)),
+            "meeting_type": _clean_cell(_cell(r, 3)),
+            "equity_record_date": _cell(r, 4),
+            "onsite_date": _cell(r, 5),
+            "web_start_date": _cell(r, 6),
+            "web_end_date": _cell(r, 7),
+            "notice_date": _cell(r, 8),
+            "state": _clean_cell(_cell(r, 9)),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_seo_detail(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """增发明细（Phase 15.02，东财 RPT_SEO_DETAIL）.
+
+    表头: 代码 | 简称 | 类型 | 发行数量(万股) | 发行价(元) | 募资总额(亿) |
+    募资净额(亿) | 发行方式 | 发行日期 | 上市日期
+    金额为亿元，股数为万股。
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-" or code == "代码":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "seo_type": _clean_cell(_cell(r, 2)),
+            "issue_num_wan": _num(_cell(r, 3)),
+            "issue_price": _num(_cell(r, 4)),
+            "total_raise_yi": _num(_cell(r, 5)),
+            "net_raise_yi": _num(_cell(r, 6)),
+            "issue_way": _clean_cell(_cell(r, 7)),
+            "issue_date": _cell(r, 8),
+            "listing_date": _cell(r, 9),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_rights_issue(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """配股明细（Phase 15.02，东财 RPT_IPO_ALLOTMENT）.
+
+    表头: 代码 | 简称 | 配股代码 | 配股比例(每10股) | 配股价(元) | 配股数量(万股) |
+    募资总额(亿) | 募资净额(亿) | 股权登记日 | 缴款起 | 缴款止 | 上市日 | 除权日
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-" or code == "代码":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "correcode": _clean_cell(_cell(r, 2)),
+            "placing_ratio": _num(_cell(r, 3)),
+            "issue_price": _num(_cell(r, 4)),
+            "issue_num_wan": _num(_cell(r, 5)),
+            "total_raise_yi": _num(_cell(r, 6)),
+            "net_raise_yi": _num(_cell(r, 7)),
+            "equity_record_date": _cell(r, 8),
+            "pay_start_date": _cell(r, 9),
+            "pay_end_date": _cell(r, 10),
+            "listing_date": _cell(r, 11),
+            "ex_dividend_date": _cell(r, 12),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_valuation_analysis(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """个股估值分析时序（Phase 15.02，东财 RPT_VALUEANALYSIS_DET）.
+
+    表头: 日期 | 收盘价 | 涨跌幅% | 总市值(亿) | 流通市值(亿) | 总股本(亿股) |
+    流通股本(亿股) | PE(TTM) | PE(静) | PB(MRQ) | PCF(TTM) | PS(TTM) | PEG
+    市值为亿元，股本为亿股，涨跌幅为百分数，估值为原值。
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        td = _clean_cell(_cell(r, 0))
+        if not td or td == "-" or td == "日期":
+            continue
+        items.append({
+            "trade_date": td,
+            "close_price": _num(_cell(r, 1)),
+            "change_pct": _num(_cell(r, 2)),
+            "total_mktcap_yi": _num(_cell(r, 3)),
+            "float_mktcap_yi": _num(_cell(r, 4)),
+            "total_shares_yi": _num(_cell(r, 5)),
+            "float_shares_yi": _num(_cell(r, 6)),
+            "pe_ttm": _num(_cell(r, 7)),
+            "pe_lar": _num(_cell(r, 8)),
+            "pb_mrq": _num(_cell(r, 9)),
+            "pcf_ttm": _num(_cell(r, 10)),
+            "ps_ttm": _num(_cell(r, 11)),
+            "peg": _num(_cell(r, 12)),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_executive_hold(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """高管持股变动（Phase 15.02，东财 RPT_EXECUTIVE_HOLD_DETAILS）.
+
+    表头: 代码 | 简称 | 变动日期 | 姓名 | 职务 | 关系 | 变动股数(万股) |
+    均价(元) | 变动金额(万元) | 变动比例% | 变动后持股(万股) | 变动原因
+    股数为万股，金额为万元，变动比例为百分数。
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-" or code == "代码":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "change_date": _cell(r, 2),
+            "person_name": _clean_cell(_cell(r, 3)),
+            "position_name": _clean_cell(_cell(r, 4)),
+            "relation": _clean_cell(_cell(r, 5)),
+            "change_shares_wan": _num(_cell(r, 6)),
+            "avg_price": _num(_cell(r, 7)),
+            "change_amount_wan": _num(_cell(r, 8)),
+            "change_ratio_pct": _num(_cell(r, 9)),
+            "hold_after_wan": _num(_cell(r, 10)),
+            "change_reason": _clean_cell(_cell(r, 11)),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_insider_chart(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """重要股东增减持（Phase 15.03 收口，交易所 SSE/SZSE/BSE 汇总）.
+
+    表头: 公告日期 | 证券代码 | 证券简称 | 变动人 | 职务 | 变动方向 |
+    变动股数 | 成交均价 | 变动后持股 | 变动原因（列名归一后 10 列）
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        notice = _clean_cell(_cell(r, 0))
+        if not notice or notice == "-" or notice == "公告日期":
+            continue
+        items.append({
+            "notice_date": notice,
+            "code": _clean_cell(_cell(r, 1)),
+            "name": _clean_cell(_cell(r, 2)),
+            "person": _clean_cell(_cell(r, 3)),
+            "position": _clean_cell(_cell(r, 4)),
+            "direction": _clean_cell(_cell(r, 5)),
+            "change_shares": _num(_cell(r, 6)),
+            "avg_price": _num(_cell(r, 7)),
+            "hold_after": _num(_cell(r, 8)),
+            "reason": _clean_cell(_cell(r, 9)),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_macro_overview(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """宏观总览（Phase 15.03 收口）— 四项最新读数速览.
+
+    表头: 指标 | 最新值 | 期间（GDP累计/GDP同比/CPI最新读数/企业景气指数）
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        metric = _clean_cell(_cell(r, 0))
+        if not metric or metric == "-" or metric == "指标":
+            continue
+        items.append({
+            "metric": metric,
+            "value": _num(_cell(r, 1)),
+            "period": _cell(r, 2),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_stock_info_panel(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """个股信息聚合面板（Phase 15.03 收口）— 四节解析.
+
+    财务摘要（指标|数值(亿)|同比%） / 股东变动（股东|变动数量|交易均价|
+    剩余股份|变动期间|变动途径） / 基金持仓（基金|持股%|市值(亿)） /
+    分红（日期|派息(元)|状态）→ ``{financial, shareholder, fund, dividend}``。
+    """
+    sections: dict[str, list[dict[str, Any]]] = {
+        "financial": [], "shareholder": [], "fund": [], "dividend": [],
+    }
+    key_map = {
+        "财务摘要": "financial",
+        "股东变动": "shareholder",
+        "基金持仓": "fund",
+        "分红": "dividend",
+    }
+    current: str | None = None
+    for raw in md.splitlines():
+        line = raw.strip()
+        if line.startswith("## "):
+            head = line[3:].strip()
+            current = key_map.get(head)
+            continue
+        if current is None or "|" not in line:
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        first = _clean_cell(_cell(cells, 0))
+        if first == "-" or first in ("指标", "股东", "基金", "日期"):
+            continue  # header rows
+        if current == "financial":
+            sections["financial"].append({
+                "metric": first,
+                "value_yi": _num(_cell(cells, 1)),
+                "yoy_pct": _num(_cell(cells, 2)),
+            })
+        elif current == "shareholder":
+            sections["shareholder"].append({
+                "name": first,
+                "change": _clean_cell(_cell(cells, 1)),
+                "avg_price": _clean_cell(_cell(cells, 2)),
+                "remaining": _clean_cell(_cell(cells, 3)),
+                "period": _clean_cell(_cell(cells, 4)),
+                "method": _clean_cell(_cell(cells, 5)),
+            })
+        elif current == "fund":
+            sections["fund"].append({
+                "name": first,
+                "pct": _num(_cell(cells, 1)),
+                "value_yi": _num(_cell(cells, 2)),
+            })
+        else:
+            sections["dividend"].append({
+                "date": _clean_cell(_cell(cells, 0)),
+                "dividend": _num(_cell(cells, 1)),
+                "status": _clean_cell(_cell(cells, 2)),
+            })
+    return {
+        "financial": {"items": sections["financial"], "total": len(sections["financial"])},
+        "shareholder": {"items": sections["shareholder"], "total": len(sections["shareholder"])},
+        "fund": {"items": sections["fund"], "total": len(sections["fund"])},
+        "dividend": {"items": sections["dividend"], "total": len(sections["dividend"])},
+    }
+
+
+def _parse_major_contract(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """重大合同明细（Phase 16.01，东财 RPTA_WEB_ZDHT_LIST）.
+
+    表头: 代码 | 简称 | 合同类型 | 合同名称 | 对手方 | 对手方关系 |
+    签约方 | 签约方关系 | 合同金额(亿) | 披露日期
+    金额为亿元。
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-" or code == "代码":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "contract_type": _clean_cell(_cell(r, 2)),
+            "contract_name": _clean_cell(_cell(r, 3)),
+            "counterparty": _clean_cell(_cell(r, 4)),
+            "counterparty_rel": _clean_cell(_cell(r, 5)),
+            "signatory": _clean_cell(_cell(r, 6)),
+            "signatory_rel": _clean_cell(_cell(r, 7)),
+            "amount_yi": _num(_cell(r, 8)),
+            "notice_date": _cell(r, 9),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_mna_activity(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """并购重组明细（Phase 16.01，东财 RPTA_WEB_BGCZMX）.
+
+    表头: 代码 | 简称 | 标的资产 | 标的方 | 受让方 | 标的类型 |
+    交易金额(万元) | 进度 | 转让方式 | 首次公告日 | 最新公告日
+    金额为万元（东财页同口径）。
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-" or code == "代码":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "target_asset": _clean_cell(_cell(r, 2)),
+            "target_party": _clean_cell(_cell(r, 3)),
+            "acquirer": _clean_cell(_cell(r, 4)),
+            "object_type": _clean_cell(_cell(r, 5)),
+            "amount_wan": _num(_cell(r, 6)),
+            "progress": _clean_cell(_cell(r, 7)),
+            "transfer_method": _clean_cell(_cell(r, 8)),
+            "first_notice_date": _cell(r, 9),
+            "notice_date": _cell(r, 10),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_wealth_mgmt(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """委托理财明细（Phase 16.02，东财 RPTA_WEB_WTLCMX）.
+
+    表头: 代码 | 简称 | 委托方 | 产品类型 | 投入金额(万元) | 进度 |
+    资金来源 | 关联关系 | 披露日期
+    金额为万元（东财页同口径）。
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-" or code == "代码":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "client": _clean_cell(_cell(r, 2)),
+            "product": _clean_cell(_cell(r, 3)),
+            "amount_wan": _num(_cell(r, 4)),
+            "progress": _clean_cell(_cell(r, 5)),
+            "source_funds": _clean_cell(_cell(r, 6)),
+            "relation": _clean_cell(_cell(r, 7)),
+            "notice_date": _cell(r, 8),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_wealth_mgmt_stat(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """委托理财年度统计（Phase 16.02，东财 RPTA_WEB_WTLCTJ）.
+
+    表头: 代码 | 简称 | 年度 | 理财金额(万) | 理财收益(万) | 理财次数 |
+    净利润(万) | 净资产(万) | 理财金额占净资产比% | 理财收益占净利润比% | 行业
+    金额为万元；占比已是百分数。
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-" or code == "代码":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "year": _clean_cell(_cell(r, 2)),
+            "amount_wan": _num(_cell(r, 3)),
+            "income_wan": _num(_cell(r, 4)),
+            "count": _num(_cell(r, 5)),
+            "net_profit_wan": _num(_cell(r, 6)),
+            "net_assets_wan": _num(_cell(r, 7)),
+            "amount_ratio_pct": _num(_cell(r, 8)),
+            "income_ratio_pct": _num(_cell(r, 9)),
+            "industry": _clean_cell(_cell(r, 10)),
+        })
+    return {
+        "items": items,
+        "year": _extract_year(md) or str(params.get("year", "")),
+        "total": len(items),
+    }
+
+
+def _parse_disclosure_appoint(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """预约披露时间表（Phase 16.02，东财 RPT_PUBLIC_BS_APPOIN）.
+
+    表头: 代码 | 简称 | 报告类型 | 报告期 | 首次预约 | 最新预约 |
+    实际披露日 | 剩余天数 | 状态
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-" or code == "代码":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "report_type": _clean_cell(_cell(r, 2)),
+            "report_date": _cell(r, 3),
+            "first_appoint_date": _cell(r, 4),
+            "appoint_date": _cell(r, 5),
+            "actual_date": _cell(r, 6),
+            "residual_days": _num(_cell(r, 7)),
+            "state": _clean_cell(_cell(r, 8)),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_related_trade(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """关联交易明细（Phase 16.03，东财 RPT_RELATED_TRADE）.
+
+    表头: 代码 | 简称 | 关联方 | 关联关系 | 是否控制方 | 交易方式 |
+    交易金额(万元) | 币种 | 起始日 | 截止日 | 公告日期
+    金额为万元（东财页同口径，与公告原文互证）。
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-" or code == "代码":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "related_party": _clean_cell(_cell(r, 2)),
+            "relation": _clean_cell(_cell(r, 3)),
+            "is_controller": _clean_cell(_cell(r, 4)),
+            "trade_way": _clean_cell(_cell(r, 5)),
+            "amount_wan": _num(_cell(r, 6)),
+            "currency": _clean_cell(_cell(r, 7)),
+            "start_date": _cell(r, 8),
+            "end_date": _cell(r, 9),
+            "notice_date": _cell(r, 10),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_option_billboard(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """期权会员榜单（Phase 16.03，东财 RPT_IF_BILLBOARD_TD）— 长表.
+
+    表头: 榜单 | 排名 | 会员 | 数值(张) | 变动 | 净值 | 占比%
+    榜单 = TRADE_TYPE（认购/认沽 × 交易量/持仓量）；数值含义随榜单：
+    交易量榜为卖出量、持仓量榜为持买仓量；占比为百分数。
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        board = _clean_cell(_cell(r, 0))
+        if not board or board == "-" or board == "榜单":
+            continue
+        items.append({
+            "board": board,
+            "rank": _num(_cell(r, 1)),
+            "member": _clean_cell(_cell(r, 2)),
+            "value": _num(_cell(r, 3)),
+            "change": _num(_cell(r, 4)),
+            "net": _num(_cell(r, 5)),
+            "ratio_pct": _num(_cell(r, 6)),
+        })
+    return {
+        "items": items,
+        "trade_date": _extract_report_date(md, date),
+        "total": len(items),
+    }
+
+
+def _parse_lending_detail(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """个股转融券出借明细（Phase 16.04，东财 RPT_REFINANCE_TRAN_DEL）.
+
+    表头: 代码 | 简称 | 交易日期 | 期初出借(万股) | 期末出借(万股) |
+    出借余额(万元) | 收盘价 | 涨跌幅%
+    数量为万股、余额为万元（6.2 万股×1399 元 = 8673.8 万元互证）；
+    转融券业务 2024-09-30 终止，为冻结历史数据。
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-" or code == "代码":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "trade_date": _cell(r, 2),
+            "beg_balance_wan": _num(_cell(r, 3)),
+            "end_balance_wan": _num(_cell(r, 4)),
+            "balance_wan": _num(_cell(r, 5)),
+            "close_price": _num(_cell(r, 6)),
+            "change_pct": _num(_cell(r, 7)),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_lending_monthly(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """转融通月度市场统计（Phase 16.04，东财 RPT_MONTHLY_STATISTICS）.
+
+    表头: 月份 | 转融资成交(亿) | 转融资偿还(亿) | 转融资余额(亿) |
+    转融券余额(亿) | 总保证金(亿) | 平均保证金比例% | 最低保证金比例% | 上证指数
+    金额为亿元原值；保证金比例已是百分数。
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        month = _clean_cell(_cell(r, 0))
+        if not month or month == "-" or month == "月份":
+            continue
+        items.append({
+            "month": month,
+            "fin_trade_yi": _num(_cell(r, 1)),
+            "fin_return_yi": _num(_cell(r, 2)),
+            "fin_balance_yi": _num(_cell(r, 3)),
+            "sl_balance_yi": _num(_cell(r, 4)),
+            "deposit_yi": _num(_cell(r, 5)),
+            "avg_deposit_ratio_pct": _num(_cell(r, 6)),
+            "low_deposit_ratio_pct": _num(_cell(r, 7)),
+            "sh_index": _num(_cell(r, 8)),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_lending_rate(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """转融资费率曲线（Phase 16.04，东财 RPT_REFINANCE_ANNUALIZED_RATE）.
+
+    表头: 日期 | 3天% | 7天% | 14天% | 28天% | 182天%
+    费率后端已从小数换算为百分数。
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        td = _clean_cell(_cell(r, 0))
+        if not td or td == "-" or td == "日期":
+            continue
+        items.append({
+            "trade_date": td,
+            "rate3_pct": _num(_cell(r, 1)),
+            "rate7_pct": _num(_cell(r, 2)),
+            "rate14_pct": _num(_cell(r, 3)),
+            "rate28_pct": _num(_cell(r, 4)),
+            "rate182_pct": _num(_cell(r, 5)),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_suspend_resume(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """停复牌明细（Phase 17.01，东财 RPT_CUSTOM_SUSPEND_DATA_INTERFACE）.
+
+    表头: 代码 | 简称 | 市场 | 停牌日 | 停牌开始 | 复牌时间 | 停牌期限 |
+    停牌原因 | 预计复牌日
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-" or code == "代码":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "market": _clean_cell(_cell(r, 2)),
+            "suspend_date": _cell(r, 3),
+            "suspend_start": _cell(r, 4),
+            "resume_time": _cell(r, 5),
+            "expire": _clean_cell(_cell(r, 6)),
+            "reason": _clean_cell(_cell(r, 7)),
+            "predict_resume_date": _cell(r, 8),
+        })
+    return {
+        "items": items,
+        "report_date": _extract_report_date(md, date),
+        "total": len(items),
+    }
+
+
+def _parse_stock_investment(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """公司证券投资统计（Phase 17.01，东财 RPTA_WEB_ZQTZTJ）.
+
+    表头: 代码 | 简称 | 报告期 | 证券个数 | 收益合计(亿) | 期末市值合计(亿) |
+    净利润(亿) | 净利润同比% | 证券投资占净资产比%
+    金额为亿元；同比/占比已是百分数。
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-" or code == "代码":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "report_date": _cell(r, 2),
+            "security_count": _num(_cell(r, 3)),
+            "income_yi": _num(_cell(r, 4)),
+            "market_value_yi": _num(_cell(r, 5)),
+            "net_profit_yi": _num(_cell(r, 6)),
+            "profit_yoy_pct": _num(_cell(r, 7)),
+            "ratio_pct": _num(_cell(r, 8)),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_earnings_report(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """业绩报表（Phase 17.04，东财 RPT_LICO_FN_CPD，实际披露业绩）.
+
+    表头: 代码 | 简称 | 报告期 | 营收(亿) | 营收同比% | 净利(亿) | 净利同比% |
+    EPS | BPS | ROE% | 毛利率% | 分配预案 | 公告日
+    金额为亿元；同比/ROE/毛利率已是百分数；EPS/BPS 为元。
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-" or code == "代码":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "report_date": _cell(r, 2),
+            "revenue_yi": _num(_cell(r, 3)),
+            "revenue_yoy_pct": _num(_cell(r, 4)),
+            "net_profit_yi": _num(_cell(r, 5)),
+            "profit_yoy_pct": _num(_cell(r, 6)),
+            "eps": _num(_cell(r, 7)),
+            "bps": _num(_cell(r, 8)),
+            "roe_pct": _num(_cell(r, 9)),
+            "gross_margin_pct": _num(_cell(r, 10)),
+            "dividend_plan": _clean_cell(_cell(r, 11)),
+            "notice_date": _cell(r, 12),
+        })
+    # 标题无日期（个股历史模式）→ 回退首行报告期（最新一期）
+    return {
+        "items": items,
+        "report_date": _extract_report_date(md, "")
+        or (items[0]["report_date"] if items else date),
+        "total": len(items),
+    }
+
+
+def _parse_limit_pool(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """涨停板行情（Phase 17.06，东财 push2ex 五池）.
+
+    五池共用一套列定义（见 ``limit_pools._POOLS``）；后端 markdown 已把价格换算为元、
+    金额换算为亿元、时间格式化为 ``HH:MM:SS``。此处按标题反查池标识并套用其列定义，
+    数值列 ``_num`` 解析，文本列原样；返回 ``{pool, trade_date, items, total}``。
+    """
+    from tradingagents.dataflows.a_stock.limit_pools import (
+        _NUMERIC_KINDS,
+        pool_columns,
+        pool_key_from_title,
+    )
+
+    lines = [ln for ln in (md or "").splitlines() if ln.strip()]
+    title = lines[0] if lines else ""
+    pool = pool_key_from_title(title) or ""
+    trade_date = _extract_report_date(md, "") or (date or "")
+    cols = pool_columns(pool)
+
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 1))
+        if not code or code == "-":
+            continue
+        item: dict[str, Any] = {}
+        for idx, (_, out_key, _, kind) in enumerate(cols, start=1):
+            raw = _cell(r, idx)
+            item[out_key] = _num(raw) if kind in _NUMERIC_KINDS else _clean_cell(raw)
+        items.append(item)
+    return {"pool": pool, "trade_date": trade_date, "items": items, "total": len(items)}
+
+
+def _parse_index_constituents(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """指数成分股（Phase 17.08，东财 RPT_INDEX_TS_COMPONENT）.
+
+    表头 13 列（序号 | 代码 | 简称 | 最新价 | 涨跌幅 | 权重 | 所属行业 | 地区 |
+    每股收益 | 每股净资产 | 净资产收益率 | 总股本(亿股) | 流通股本(亿股) | 流通市值(亿元)）
+    """
+    from tradingagents.dataflows.a_stock.index_constituents import (
+        _INDICES,
+        index_key_from_title,
+    )
+
+    _, rows = _md_table_rows(md)
+    index_type = index_key_from_title(md)
+    if index_type is None:
+        try:
+            cand = int(params.get("index") or 0)
+        except (ValueError, TypeError):
+            cand = 0
+        index_type = cand if cand in _INDICES else None
+    index_name = _INDICES[index_type][0] if index_type else ""
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 1))
+        if not code or code == "-":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 2)),
+            "close": _num(_cell(r, 3)),
+            "change_pct": _num(_cell(r, 4)),
+            "weight": _num(_cell(r, 5)),
+            "industry": _clean_cell(_cell(r, 6)),
+            "region": _clean_cell(_cell(r, 7)),
+            "eps": _num(_cell(r, 8)),
+            "bps": _num(_cell(r, 9)),
+            "roe": _num(_cell(r, 10)),
+            "total_shares": _num(_cell(r, 11)),
+            "free_shares": _num(_cell(r, 12)),
+            "free_cap": _num(_cell(r, 13)),
+        })
+    return {
+        "index": index_type or 0,
+        "index_name": index_name,
+        "trade_date": _extract_report_date(md, "") or (date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_concerted_action(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """一致行动人（Phase 17.09，东财 RPTA_WEB_YZXDRINDEX）.
+
+    表头 10 列: 代码 | 简称 | 一致行动人 | 股东排名 | 持股数量(股) | 持股比例 |
+    持股数量变动(股) | 行业 | 公告日期 | 数据日期
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "shareholders": _clean_cell(_cell(r, 2)),
+            "rank": _clean_cell(_cell(r, 3)),
+            "hold_shares": _num(_cell(r, 4)),
+            "hold_pct": _num(_cell(r, 5)),
+            "share_change": _num(_cell(r, 6)),
+            "industry": _clean_cell(_cell(r, 7)),
+            "notice_date": _clean_cell(_cell(r, 8)),
+            "end_date": _clean_cell(_cell(r, 9)),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_holder_change_rank(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """股东/高管增减持排名（Phase 17.10，东财 RPTA_WEB_GDGGLB / GGGGLB）.
+
+    表头 7 列: 代码 | 简称 | 增减持金额(元) | 占流通市值比 | 增减持股数(股) |
+    增减持均价(元) | 交易次数。标题携带口径/方向/区间：
+    ``# 股东增减持排名 | 净增持 | 近一月 | 2026-09-30``（排名模式）或
+    ``# 股东增减持排名 | 600519 | 2026-09-30``（个股近一年汇总）。
+    """
+    kind_name = ""
+    direction = ""
+    period = ""
+    trade_date = _extract_report_date(md, "")
+    for raw in md.splitlines():
+        line = raw.strip()
+        if line.startswith("# ") and "|" in line:
+            kind_name = line[2:].split("|")[0].strip()
+            segs = [s.strip() for s in line[2:].split("|")[1:]]
+            for seg in segs:
+                if seg in ("净增持", "净减持"):
+                    direction = seg
+                elif seg.startswith("近"):
+                    period = seg
+            break
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "amount": _num(_cell(r, 2)),
+            "free_cap_pct": _num(_cell(r, 3)),
+            "shares": _num(_cell(r, 4)),
+            "avg_price": _num(_cell(r, 5)),
+            "trades": _num(_cell(r, 6)),
+        })
+    return {
+        "kind": "shareholder" if kind_name.startswith("股东") else "executive",
+        "kind_name": kind_name,
+        "direction": direction,
+        "period": period,
+        "trade_date": trade_date or (date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_hsgt_flow(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """沪深港通（Phase 17.11，东财 RPT_MUTUAL_DEAL_HISTORY / TOP10DEAL / NORTH_NETBUY）.
+
+    三视图由标题反解：
+    ``# 沪深港通成交历史 | 北向资金 | 2026-09-30``（11 列）/
+    ``# 沪深港通十大成交股 | 沪股通 | 2026-09-30``（11 列）/
+    ``# 北向资金净买额 | 日 | 2024-08-16``（5 列）。
+    """
+    view = "history"
+    scope = ""
+    for raw in md.splitlines():
+        line = raw.strip()
+        if not line.startswith("# "):
+            continue
+        if "十大成交股" in line:
+            view = "top10"
+        elif "净买额" in line:
+            view = "netbuy"
+        elif "成交历史" in line:
+            view = "history"
+        segs = [s.strip() for s in line[2:].split("|")]
+        if len(segs) >= 2:
+            scope = segs[1]
+        break
+
+    trade_date = _extract_report_date(md, date or "")
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+
+    if view == "history":
+        for r in rows:
+            d = _clean_cell(_cell(r, 0))
+            if not d or d == "-":
+                continue
+            items.append({
+                "trade_date": d,
+                "net_buy": _num(_cell(r, 1)),
+                "buy_amt": _num(_cell(r, 2)),
+                "sell_amt": _num(_cell(r, 3)),
+                "accum_net_buy": _num(_cell(r, 4)),
+                "deal_amt": _num(_cell(r, 5)),
+                "lead_stock": _clean_cell(_cell(r, 6)),
+                "lead_change_pct": _num(_cell(r, 7)),
+                "index_close": _num(_cell(r, 8)),
+                "index_change_pct": _num(_cell(r, 9)),
+                "hold_cap": _num(_cell(r, 10)),
+            })
+    elif view == "top10":
+        for r in rows:
+            code = _clean_cell(_cell(r, 1))
+            if not code or code == "-":
+                continue
+            items.append({
+                "rank": _num(_cell(r, 0)),
+                "code": code,
+                "name": _clean_cell(_cell(r, 2)),
+                "close": _num(_cell(r, 3)),
+                "change_pct": _num(_cell(r, 4)),
+                "net_buy": _num(_cell(r, 5)),
+                "buy_amt": _num(_cell(r, 6)),
+                "sell_amt": _num(_cell(r, 7)),
+                "deal_amt": _num(_cell(r, 8)),
+                "mutual_ratio": _num(_cell(r, 9)),
+                "turnover": _num(_cell(r, 10)),
+            })
+    else:  # netbuy
+        for r in rows:
+            d = _clean_cell(_cell(r, 0))
+            if not d or d == "-":
+                continue
+            items.append({
+                "trade_date": d,
+                "net_buy": _num(_cell(r, 1)),
+                "hgt_net_buy": _num(_cell(r, 2)),
+                "sgt_net_buy": _num(_cell(r, 3)),
+                "index_price": _num(_cell(r, 4)),
+            })
+
+    return {
+        "view": view,
+        "scope": scope,
+        "trade_date": trade_date,
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_hsgt_hold(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """沪深港通持股（Phase 17.13/17.14，东财 hsgtcg 域）.
+
+    四视图由标题反解：
+    ``# 北向持股板块排行 | 行业 | 2026-06-30``（11 列）/
+    ``# 北向持股个股排行 | 沪股通 | 2026-06-30``（10 列，Phase 17.14）/
+    ``# 北向机构持股排行 | 北向合计 | 2026-06-30``（7 列，Phase 17.14）/
+    ``# 南向持股个股统计 | 港股通(沪) | 2026-09-30``（11 列）。
+    """
+    view = "board"
+    scope = ""
+    for raw in md.splitlines():
+        line = raw.strip()
+        if not line.startswith("# "):
+            continue
+        if "南向持股" in line:
+            view = "south"
+        elif "机构" in line:
+            view = "org"
+        elif "个股" in line:
+            view = "north"
+        else:
+            view = "board"
+        segs = [s.strip() for s in line[2:].split("|")]
+        if len(segs) >= 2:
+            scope = segs[1]
+        break
+
+    trade_date = _extract_report_date(md, date or "")
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+
+    if view == "board":
+        for r in rows:
+            name = _clean_cell(_cell(r, 0))
+            if not name or name == "-":
+                continue
+            items.append({
+                "board": name,
+                "stock_count": _num(_cell(r, 1)),
+                "shares": _num(_cell(r, 2)),
+                "hold_cap": _num(_cell(r, 3)),
+                "add_cap": _num(_cell(r, 4)),
+                "add_amp_pct": _num(_cell(r, 5)),
+                "shares_chg_pct": _num(_cell(r, 6)),
+                "board_ratio_pct": _num(_cell(r, 7)),
+                "max_hold_stock": _clean_cell(_cell(r, 8)),
+                "max_hold_cap": _num(_cell(r, 9)),
+                "board_cap": _num(_cell(r, 10)),
+            })
+    elif view == "north":
+        for r in rows:
+            code = _clean_cell(_cell(r, 0))
+            if not code or code == "-":
+                continue
+            items.append({
+                "code": code,
+                "name": _clean_cell(_cell(r, 1)),
+                "close": _num(_cell(r, 2)),
+                "change_pct": _num(_cell(r, 3)),
+                "shares": _num(_cell(r, 4)),
+                "org_count": _num(_cell(r, 5)),
+                "hold_cap": _num(_cell(r, 6)),
+                "free_ratio_pct": _num(_cell(r, 7)),
+                "total_ratio_pct": _num(_cell(r, 8)),
+                "board": _clean_cell(_cell(r, 9)),
+            })
+    elif view == "org":
+        for r in rows:
+            name = _clean_cell(_cell(r, 0))
+            if not name or name == "-":
+                continue
+            items.append({
+                "org": name,
+                "stock_count": _num(_cell(r, 1)),
+                "shares": _num(_cell(r, 2)),
+                "hold_cap": _num(_cell(r, 3)),
+                "shares_chg_pct": _num(_cell(r, 4)),
+                "count_chg_pct": _num(_cell(r, 5)),
+                "add_amp_pct": _num(_cell(r, 6)),
+            })
+    else:  # south
+        for r in rows:
+            code = _clean_cell(_cell(r, 0))
+            if not code or code == "-":
+                continue
+            items.append({
+                "code": code,
+                "name": _clean_cell(_cell(r, 1)),
+                "close": _num(_cell(r, 2)),
+                "change_pct": _num(_cell(r, 3)),
+                "shares": _num(_cell(r, 4)),
+                "hold_cap": _num(_cell(r, 5)),
+                "total_ratio_pct": _num(_cell(r, 6)),
+                "shares_change": _num(_cell(r, 7)),
+                "add_cap": _num(_cell(r, 8)),
+                "add_amp_pct": _num(_cell(r, 9)),
+                "industry": _clean_cell(_cell(r, 10)),
+            })
+
+    return {
+        "view": view,
+        "scope": scope,
+        "trade_date": trade_date,
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_inst_hold_rank(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """机构持仓股（Phase 17.15，东财 zlsj 域 / RPT_MAIN_ORGHOLD）.
+
+    单视图（标题 ``# 机构持仓股 | 基金 | 2026-06-30``，10 列）：
+    代码 / 简称 / 持仓机构数 / 持股总数(万股) / 持股市值(亿元) / 占流通股比(%) /
+    占总股本比(%) / 持股变化 / 变动数量(万股) / 变动比例(%)。
+    """
+    scope = ""
+    for raw in md.splitlines():
+        line = raw.strip()
+        if not line.startswith("# "):
+            continue
+        segs = [s.strip() for s in line[2:].split("|")]
+        if len(segs) >= 2:
+            scope = segs[1]
+        break
+
+    trade_date = _extract_report_date(md, date or "")
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "org_count": _num(_cell(r, 2)),
+            "shares": _num(_cell(r, 3)),
+            "hold_value": _num(_cell(r, 4)),
+            "free_ratio_pct": _num(_cell(r, 5)),
+            "total_ratio_pct": _num(_cell(r, 6)),
+            "hold_change": _clean_cell(_cell(r, 7)),
+            "change_shares": _num(_cell(r, 8)),
+            "change_ratio_pct": _num(_cell(r, 9)),
+        })
+
+    return {
+        "view": "inst",
+        "scope": scope,
+        "trade_date": trade_date,
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_share_lift(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """限售解禁（Phase 17.16，东财 xsjj 域）.
+
+    三视图由标题反解：
+    ``# 限售解禁明细 | 2026-10-01~2026-10-31``（13 列）/
+    ``# 解禁日历 | 全部股票 | day``（6 列）/
+    ``# 解禁统计 | 月``（4 列）。
+    """
+    view = "detail"
+    scope = ""
+    for raw in md.splitlines():
+        line = raw.strip()
+        if not line.startswith("# "):
+            continue
+        if "解禁日历" in line:
+            view = "calendar"
+        elif "解禁统计" in line:
+            view = "summary"
+        else:
+            view = "detail"
+        segs = [s.strip() for s in line[2:].split("|")]
+        if len(segs) >= 2:
+            scope = segs[1]
+        break
+
+    trade_date = _extract_report_date(md, date or "")
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+
+    if view == "detail":
+        for r in rows:
+            code = _clean_cell(_cell(r, 0))
+            if not code or code == "-":
+                continue
+            items.append({
+                "code": code,
+                "name": _clean_cell(_cell(r, 1)),
+                "free_date": _clean_cell(_cell(r, 2)),
+                "shares_type": _clean_cell(_cell(r, 3)),
+                "current_shares": _num(_cell(r, 4)),
+                "able_shares": _num(_cell(r, 5)),
+                "lift_cap": _num(_cell(r, 6)),
+                "free_ratio_pct": _num(_cell(r, 7)),
+                "close": _num(_cell(r, 8)),
+                "b20_pct": _num(_cell(r, 9)),
+                "a20_pct": _num(_cell(r, 10)),
+                "total_ratio_pct": _num(_cell(r, 11)),
+                "holder_num": _num(_cell(r, 12)),
+            })
+    elif view == "calendar":
+        for r in rows:
+            when = _clean_cell(_cell(r, 0))
+            if not when or when == "-":
+                continue
+            items.append({
+                "when": when,
+                "org_count": _num(_cell(r, 1)),
+                "lift_shares": _num(_cell(r, 2)),
+                "lift_cap": _num(_cell(r, 3)),
+                "index_price": _num(_cell(r, 4)),
+                "index_chg_pct": _num(_cell(r, 5)),
+            })
+    else:  # summary
+        for r in rows:
+            cyc = _clean_cell(_cell(r, 0))
+            if not cyc or cyc == "-":
+                continue
+            items.append({
+                "cycle": cyc,
+                "org_count": _num(_cell(r, 1)),
+                "lift_shares": _num(_cell(r, 2)),
+                "lift_cap": _num(_cell(r, 3)),
+            })
+
+    return {
+        "view": view,
+        "scope": scope,
+        "trade_date": trade_date,
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_holder_num_rank(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """股东户数排行（Phase 17.17，东财 gdhs 域）.
+
+    单视图（标题 ``# 股东户数排行 | 筹码集中``，13 列）：代码 / 简称 / 股东户数(户) /
+    上期户数(户) / 户数增减(户) / 增减比例(%) / 区间涨跌幅(%) / 户均持股市值(万元) /
+    户均持股数量(万股) / 总市值(亿元) / 总股本(亿股) / 统计截止日 / 公告日期。
+    """
+    scope = ""
+    for raw in md.splitlines():
+        line = raw.strip()
+        if not line.startswith("# "):
+            continue
+        segs = [s.strip() for s in line[2:].split("|")]
+        if len(segs) >= 2:
+            scope = segs[1]
+        break
+
+    trade_date = _extract_report_date(md, date or "")
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "holder_num": _num(_cell(r, 2)),
+            "pre_holder_num": _num(_cell(r, 3)),
+            "holder_change": _num(_cell(r, 4)),
+            "chg_ratio_pct": _num(_cell(r, 5)),
+            "interval_pct": _num(_cell(r, 6)),
+            "avg_market_cap": _num(_cell(r, 7)),
+            "avg_hold_num": _num(_cell(r, 8)),
+            "total_market_cap": _num(_cell(r, 9)),
+            "total_shares": _num(_cell(r, 10)),
+            "end_date": _clean_cell(_cell(r, 11)),
+            "notice_date": _clean_cell(_cell(r, 12)),
+        })
+
+    return {
+        "view": "rank",
+        "scope": scope,
+        "trade_date": trade_date,
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_ipo_yield(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """打新收益率（Phase 17.18，东财 RPTA_APP_IPOAPPLY）.
+
+    单视图（标题 ``# 打新收益率 | 按上市日 | 2025-10-03~2026-10-03``，11 列）：代码 / 简称 /
+    发行价(元) / 最新价(元) / 网上中签率(%) / 网下中签率(%) / 总发行数量(万股) / 开盘溢价(%) /
+    首日涨幅(%) / 打新收益率(%) / 上市日期。
+    """
+    scope = ""
+    for raw in md.splitlines():
+        line = raw.strip()
+        if not line.startswith("# "):
+            continue
+        segs = [s.strip() for s in line[2:].split("|")]
+        if len(segs) >= 2:
+            scope = segs[1]
+        break
+
+    trade_date = _extract_report_date(md, date or "")
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "issue_price": _num(_cell(r, 2)),
+            "latest_price": _num(_cell(r, 3)),
+            "online_lwr_pct": _num(_cell(r, 4)),
+            "offline_ratio_pct": _num(_cell(r, 5)),
+            "issue_shares": _num(_cell(r, 6)),
+            "open_premium_pct": _num(_cell(r, 7)),
+            "first_day_pct": _num(_cell(r, 8)),
+            "ipo_yield_pct": _num(_cell(r, 9)),
+            "listing_date": _clean_cell(_cell(r, 10)),
+        })
+
+    return {
+        "view": "yield",
+        "scope": scope,
+        "trade_date": trade_date,
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_rrr(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """存款准备金率（Phase 17.19，东财 RPT_ECONOMY_DEPOSIT_RESERVE）.
+
+    单视图（标题 ``# 存款准备金率``，8 列）：公布日期 / 生效日期 / 大型-调整前(%) /
+    大型-调整后(%) / 大型-调整幅度(%) / 中小-调整前(%) / 中小-调整后(%) / 中小-调整幅度(%)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        pub = _clean_cell(_cell(r, 0))
+        if not pub or pub == "-":
+            continue
+        items.append({
+            "publish_date": pub,
+            "effective_date": _clean_cell(_cell(r, 1)),
+            "large_before": _num(_cell(r, 2)),
+            "large_after": _num(_cell(r, 3)),
+            "large_change": _num(_cell(r, 4)),
+            "small_before": _num(_cell(r, 5)),
+            "small_after": _num(_cell(r, 6)),
+            "small_change": _num(_cell(r, 7)),
+        })
+
+    return {
+        "view": "rrr",
+        "scope": "存款准备金率",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_credit(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """新增人民币贷款（Phase 17.19，东财 RPT_ECONOMY_RMB_LOAN）.
+
+    单视图（标题 ``# 新增人民币贷款``，6 列）：月份 / 新增人民币贷款(亿元) / 同比(%) /
+    环比(%) / 累计(亿元) / 累计同比(%)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        month = _clean_cell(_cell(r, 0))
+        if not month or month == "-":
+            continue
+        items.append({
+            "month": month,
+            "loan": _num(_cell(r, 1)),
+            "yoy_pct": _num(_cell(r, 2)),
+            "mom_pct": _num(_cell(r, 3)),
+            "accumulate": _num(_cell(r, 4)),
+            "accumulate_yoy_pct": _num(_cell(r, 5)),
+        })
+
+    return {
+        "view": "credit",
+        "scope": "新增人民币贷款",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_supply(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """货币供应量 M2/M1/M0（Phase 17.21，东财 RPT_ECONOMY_CURRENCY_SUPPLY）.
+
+    单视图（标题 ``# 货币供应量``，10 列）：月份 / M2(亿元) / M2同比(%) / M2环比(%) /
+    M1(亿元) / M1同比(%) / M1环比(%) / M0(亿元) / M0同比(%) / M0环比(%)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        month = _clean_cell(_cell(r, 0))
+        if not month or month == "-":
+            continue
+        items.append({
+            "month": month,
+            "m2": _num(_cell(r, 1)),
+            "m2_yoy_pct": _num(_cell(r, 2)),
+            "m2_mom_pct": _num(_cell(r, 3)),
+            "m1": _num(_cell(r, 4)),
+            "m1_yoy_pct": _num(_cell(r, 5)),
+            "m1_mom_pct": _num(_cell(r, 6)),
+            "m0": _num(_cell(r, 7)),
+            "m0_yoy_pct": _num(_cell(r, 8)),
+            "m0_mom_pct": _num(_cell(r, 9)),
+        })
+
+    return {
+        "view": "supply",
+        "scope": "货币供应量",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_retail(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """社会消费品零售总额（Phase 17.22，东财 RPT_ECONOMY_TOTAL_RETAIL）.
+
+    单视图（标题 ``# 社会消费品零售总额``，6 列）：月份 / 当月(亿元) / 同比(%) /
+    环比(%) / 累计(亿元) / 累计同比(%)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        month = _clean_cell(_cell(r, 0))
+        if not month or month == "-":
+            continue
+        items.append({
+            "month": month,
+            "retail": _num(_cell(r, 1)),
+            "retail_yoy_pct": _num(_cell(r, 2)),
+            "retail_mom_pct": _num(_cell(r, 3)),
+            "retail_accumulate": _num(_cell(r, 4)),
+            "retail_accumulate_yoy_pct": _num(_cell(r, 5)),
+        })
+
+    return {
+        "view": "retail",
+        "scope": "社会消费品零售总额",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_industrial(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """工业增加值增长（Phase 17.22，东财 RPT_ECONOMY_INDUS_GROW）.
+
+    单视图（标题 ``# 工业增加值增长``，3 列）：月份 / 同比增长(%) / 累计增长(%)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        month = _clean_cell(_cell(r, 0))
+        if not month or month == "-":
+            continue
+        items.append({
+            "month": month,
+            "yoy_pct": _num(_cell(r, 1)),
+            "accumulate_pct": _num(_cell(r, 2)),
+        })
+
+    return {
+        "view": "industrial",
+        "scope": "工业增加值增长",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_investment(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """城镇固定资产投资（Phase 17.22，东财 RPT_ECONOMY_ASSET_INVEST）.
+
+    单视图（标题 ``# 城镇固定资产投资``，5 列）：月份 / 当月(亿元) / 同比(%) /
+    环比(%) / 自年初累计(亿元)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        month = _clean_cell(_cell(r, 0))
+        if not month or month == "-":
+            continue
+        items.append({
+            "month": month,
+            "invest": _num(_cell(r, 1)),
+            "invest_yoy_pct": _num(_cell(r, 2)),
+            "invest_mom_pct": _num(_cell(r, 3)),
+            "invest_accumulate": _num(_cell(r, 4)),
+        })
+
+    return {
+        "view": "investment",
+        "scope": "城镇固定资产投资",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_customs(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """海关进出口（Phase 17.23，东财 RPT_ECONOMY_CUSTOMS）.
+
+    单视图（标题 ``# 海关进出口``，11 列）：月份 / 出口当月(亿美元) / 出口同比(%) /
+    出口环比(%) / 进口当月(亿美元) / 进口同比(%) / 进口环比(%) / 出口累计(亿美元) /
+    出口累计同比(%) / 进口累计(亿美元) / 进口累计同比(%)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        month = _clean_cell(_cell(r, 0))
+        if not month or month == "-":
+            continue
+        items.append({
+            "month": month,
+            "export": _num(_cell(r, 1)),
+            "export_yoy_pct": _num(_cell(r, 2)),
+            "export_mom_pct": _num(_cell(r, 3)),
+            "import": _num(_cell(r, 4)),
+            "import_yoy_pct": _num(_cell(r, 5)),
+            "import_mom_pct": _num(_cell(r, 6)),
+            "export_accumulate": _num(_cell(r, 7)),
+            "export_accumulate_yoy_pct": _num(_cell(r, 8)),
+            "import_accumulate": _num(_cell(r, 9)),
+            "import_accumulate_yoy_pct": _num(_cell(r, 10)),
+        })
+
+    return {
+        "view": "customs",
+        "scope": "海关进出口",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_reserves(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """外汇和黄金储备（Phase 17.23，东财 RPT_ECONOMY_GOLD_CURRENCY）.
+
+    单视图（标题 ``# 外汇和黄金储备``，7 列）：月份 / 外汇储备(亿美元) / 外汇储备同比(%) /
+    外汇储备环比(%) / 黄金储备(亿美元) / 黄金储备同比(%) / 黄金储备环比(%)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        month = _clean_cell(_cell(r, 0))
+        if not month or month == "-":
+            continue
+        items.append({
+            "month": month,
+            "forex": _num(_cell(r, 1)),
+            "forex_yoy_pct": _num(_cell(r, 2)),
+            "forex_mom_pct": _num(_cell(r, 3)),
+            "gold": _num(_cell(r, 4)),
+            "gold_yoy_pct": _num(_cell(r, 5)),
+            "gold_mom_pct": _num(_cell(r, 6)),
+        })
+
+    return {
+        "view": "reserves",
+        "scope": "外汇和黄金储备",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_fiscal_income(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """财政收入月度（Phase 17.24，东财 RPT_ECONOMY_INCOME）.
+
+    单视图（标题 ``# 财政收入``，6 列）：月份 / 当月(亿元) / 同比(%) / 环比(%) /
+    累计(亿元) / 累计同比(%)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        month = _clean_cell(_cell(r, 0))
+        if not month or month == "-":
+            continue
+        items.append({
+            "month": month,
+            "income": _num(_cell(r, 1)),
+            "income_yoy_pct": _num(_cell(r, 2)),
+            "income_mom_pct": _num(_cell(r, 3)),
+            "income_accumulate": _num(_cell(r, 4)),
+            "income_accumulate_yoy_pct": _num(_cell(r, 5)),
+        })
+
+    return {
+        "view": "fiscal_income",
+        "scope": "财政收入",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_tax(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """全国税收收入季度（Phase 17.24，东财 RPT_ECONOMY_TAX）.
+
+    单视图（标题 ``# 全国税收收入``，4 列）：季度 / 税收收入合计(亿元) /
+    较上年同期(%) / 季度环比(%)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        quarter = _clean_cell(_cell(r, 0))
+        if not quarter or quarter == "-":
+            continue
+        items.append({
+            "quarter": quarter,
+            "tax_income": _num(_cell(r, 1)),
+            "tax_income_yoy_pct": _num(_cell(r, 2)),
+            "tax_income_mom_pct": _num(_cell(r, 3)),
+        })
+
+    return {
+        "view": "tax",
+        "scope": "全国税收收入",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_boom_index(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """企业景气指数季度（Phase 17.25，东财 RPT_ECONOMY_BOOM_INDEX）.
+
+    单视图（标题 ``# 企业景气指数``，4 列）：季度 / 企业景气指数 / 同比(%) / 环比(%)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        quarter = _clean_cell(_cell(r, 0))
+        if not quarter or quarter == "-":
+            continue
+        items.append({
+            "quarter": quarter,
+            "boom_index": _num(_cell(r, 1)),
+            "boom_yoy_pct": _num(_cell(r, 2)),
+            "boom_mom_pct": _num(_cell(r, 3)),
+        })
+
+    return {
+        "view": "boom_index",
+        "scope": "企业景气指数",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_consumer_confidence(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """消费者信心指数月度（Phase 17.25，东财 RPT_ECONOMY_FAITH_INDEX）.
+
+    单视图（标题 ``# 消费者信心指数``，10 列）：月份 / 消费者信心指数 / 同比(%) / 环比(%) /
+    消费者满意指数 / 同比(%) / 环比(%) / 消费者预期指数 / 同比(%) / 环比(%)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        month = _clean_cell(_cell(r, 0))
+        if not month or month == "-":
+            continue
+        items.append({
+            "month": month,
+            "faith_index": _num(_cell(r, 1)),
+            "faith_yoy_pct": _num(_cell(r, 2)),
+            "faith_mom_pct": _num(_cell(r, 3)),
+            "astis_index": _num(_cell(r, 4)),
+            "astis_yoy_pct": _num(_cell(r, 5)),
+            "astis_mom_pct": _num(_cell(r, 6)),
+            "expect_index": _num(_cell(r, 7)),
+            "expect_yoy_pct": _num(_cell(r, 8)),
+            "expect_mom_pct": _num(_cell(r, 9)),
+        })
+
+    return {
+        "view": "consumer_confidence",
+        "scope": "消费者信心指数",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_goods_index(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """企业商品价格指数月度（Phase 17.25，东财 RPT_ECONOMY_GOODS_INDEX）.
+
+    单视图（标题 ``# 企业商品价格指数``，13 列）：月份 / 总指数 / 同比(%) / 环比(%) /
+    农产品 / 同比(%) / 环比(%) / 矿产品 / 同比(%) / 环比(%) / 能源 / 同比(%) / 环比(%)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        month = _clean_cell(_cell(r, 0))
+        if not month or month == "-":
+            continue
+        items.append({
+            "month": month,
+            "goods_index": _num(_cell(r, 1)),
+            "goods_yoy_pct": _num(_cell(r, 2)),
+            "goods_mom_pct": _num(_cell(r, 3)),
+            "farm_index": _num(_cell(r, 4)),
+            "farm_yoy_pct": _num(_cell(r, 5)),
+            "farm_mom_pct": _num(_cell(r, 6)),
+            "mineral_index": _num(_cell(r, 7)),
+            "mineral_yoy_pct": _num(_cell(r, 8)),
+            "mineral_mom_pct": _num(_cell(r, 9)),
+            "energy_index": _num(_cell(r, 10)),
+            "energy_yoy_pct": _num(_cell(r, 11)),
+            "energy_mom_pct": _num(_cell(r, 12)),
+        })
+
+    return {
+        "view": "goods_index",
+        "scope": "企业商品价格指数",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_ppi(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """工业生产者出厂价格指数（PPI）月度（Phase 17.34，东财 RPT_ECONOMY_PPI）.
+
+    单视图（标题 ``# 工业生产者出厂价格指数(PPI)``，4 列）：月份 / 当月指数
+    （上年同月=100）/ 当月同比增长(%) / 累计指数（上年同期=100）。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        month = _clean_cell(_cell(r, 0))
+        if not month or month == "-":
+            continue
+        items.append({
+            "month": month,
+            "ppi_index": _num(_cell(r, 1)),
+            "ppi_yoy_pct": _num(_cell(r, 2)),
+            "ppi_accumulate_index": _num(_cell(r, 3)),
+        })
+
+    return {
+        "view": "macro_ppi",
+        "scope": "工业生产者出厂价格指数",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_forex_deposit(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """本外币存款月度（Phase 17.26，东财 RPT_ECONOMY_FOREX_DEPOSIT）.
+
+    单视图（标题 ``# 本外币存款``，5 列）：月份 / 当月新增(亿元) / 同比(%) / 环比(%) /
+    存款余额(亿元)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        month = _clean_cell(_cell(r, 0))
+        if not month or month == "-":
+            continue
+        items.append({
+            "month": month,
+            "deposit": _num(_cell(r, 1)),
+            "deposit_yoy_pct": _num(_cell(r, 2)),
+            "deposit_mom_pct": _num(_cell(r, 3)),
+            "deposit_balance": _num(_cell(r, 4)),
+        })
+
+    return {
+        "view": "forex_deposit",
+        "scope": "本外币存款",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_forex_loan(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """外汇贷款月度（Phase 17.26，东财 RPT_ECONOMY_FOREX_LOAN）.
+
+    单视图（标题 ``# 外汇贷款``，5 列）：月份 / 当月新增(亿美元) / 同比(%) / 环比(%) /
+    贷款余额(亿美元)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        month = _clean_cell(_cell(r, 0))
+        if not month or month == "-":
+            continue
+        items.append({
+            "month": month,
+            "loan": _num(_cell(r, 1)),
+            "loan_yoy_pct": _num(_cell(r, 2)),
+            "loan_mom_pct": _num(_cell(r, 3)),
+            "loan_balance": _num(_cell(r, 4)),
+        })
+
+    return {
+        "view": "forex_loan",
+        "scope": "外汇贷款",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_fdi(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """外商直接投资年度（Phase 17.26，东财 RPT_ECONOMY_FDI_NEW）.
+
+    单视图（标题 ``# 外商直接投资``，3 列）：年份 / 当年实际使用(亿美元) / 同比(%)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        year = _clean_cell(_cell(r, 0))
+        if not year or year == "-":
+            continue
+        items.append({
+            "year": year,
+            "actual_foreign": _num(_cell(r, 1)),
+            "actual_foreign_yoy_pct": _num(_cell(r, 2)),
+        })
+
+    return {
+        "view": "fdi",
+        "scope": "外商直接投资",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_house_price(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """70 城住宅销售价格指数月度（Phase 17.27，东财 RPT_ECONOMY_HOUSE_PRICE）.
+
+    单视图（标题 ``# 70城住宅销售价格指数``，6 列）：月份 / 城市 / 新房同比指数 /
+    新房环比指数 / 二手房同比指数 / 二手房环比指数（指数口径：同比=上年同月=100、
+    环比=上月=100）。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        month = _clean_cell(_cell(r, 0))
+        city = _clean_cell(_cell(r, 1))
+        if not month or month == "-" or not city or city == "-":
+            continue
+        items.append({
+            "month": month,
+            "city": city,
+            "new_house_yoy_index": _num(_cell(r, 2)),
+            "new_house_mom_index": _num(_cell(r, 3)),
+            "second_house_yoy_index": _num(_cell(r, 4)),
+            "second_house_mom_index": _num(_cell(r, 5)),
+        })
+
+    return {
+        "view": "house_price",
+        "scope": "70城住宅销售价格指数",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_lpr(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """LPR 报价与贷款基准利率（Phase 17.28，东财 RPTA_WEB_RATE）.
+
+    单视图（标题 ``# LPR报价与贷款基准利率``，5 列）：日期 / LPR_1Y(%) / LPR_5Y(%) /
+    贷款基准:1年内(%) / 贷款基准:5年以上(%)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        day = _clean_cell(_cell(r, 0))
+        if not day or day == "-":
+            continue
+        items.append({
+            "date": day,
+            "lpr_1y": _num(_cell(r, 1)),
+            "lpr_5y": _num(_cell(r, 2)),
+            "base_rate_1y": _num(_cell(r, 3)),
+            "base_rate_5y": _num(_cell(r, 4)),
+        })
+
+    return {
+        "view": "lpr",
+        "scope": "LPR报价与贷款基准利率",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_treasury_yield(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """中美国债收益率日度（Phase 17.28，东财 RPTA_WEB_TREASURYYIELD）.
+
+    单视图（标题 ``# 中美国债收益率``，11 列）：日期 / 中债2/5/10/30年 / 中债10Y-2Y /
+    美债2/5/10/30年 / 美债10Y-2Y。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        day = _clean_cell(_cell(r, 0))
+        if not day or day == "-":
+            continue
+        items.append({
+            "date": day,
+            "cn_2y": _num(_cell(r, 1)),
+            "cn_5y": _num(_cell(r, 2)),
+            "cn_10y": _num(_cell(r, 3)),
+            "cn_30y": _num(_cell(r, 4)),
+            "cn_10y_2y": _num(_cell(r, 5)),
+            "us_2y": _num(_cell(r, 6)),
+            "us_5y": _num(_cell(r, 7)),
+            "us_10y": _num(_cell(r, 8)),
+            "us_30y": _num(_cell(r, 9)),
+            "us_10y_2y": _num(_cell(r, 10)),
+        })
+
+    return {
+        "view": "treasury_yield",
+        "scope": "中美国债收益率",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_stock_fund_flow_hist(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """个股资金流历史（Phase 17.29，东财 push2his fflow daykline）.
+
+    单视图（标题 ``# 个股资金流历史 | <code>``，13 列）：日期 / 收盘价 / 涨跌幅 /
+    主力·超大单·大单·中单·小单 各 净流入(亿元) + 净占比(%)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        day = _clean_cell(_cell(r, 0))
+        if not day or day == "-":
+            continue
+        items.append({
+            "date": day,
+            "close": _num(_cell(r, 1)),
+            "change_pct": _num(_cell(r, 2)),
+            "main_net_yi": _num(_cell(r, 3)),
+            "main_pct": _num(_cell(r, 4)),
+            "super_net_yi": _num(_cell(r, 5)),
+            "super_pct": _num(_cell(r, 6)),
+            "big_net_yi": _num(_cell(r, 7)),
+            "big_pct": _num(_cell(r, 8)),
+            "mid_net_yi": _num(_cell(r, 9)),
+            "mid_pct": _num(_cell(r, 10)),
+            "small_net_yi": _num(_cell(r, 11)),
+            "small_pct": _num(_cell(r, 12)),
+        })
+
+    return {
+        "view": "stock_fund_flow_hist",
+        "scope": "个股资金流历史",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_market_fund_flow_hist(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """大盘资金流历史（Phase 17.29，东财 push2his fflow daykline，沪/深）.
+
+    单视图（标题 ``# 大盘资金流历史``，9 列）：日期 / 上证 主力净流入(亿元)·净占比(%)·
+    收盘·涨跌幅(%) / 深证同四列。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        day = _clean_cell(_cell(r, 0))
+        if not day or day == "-":
+            continue
+        items.append({
+            "date": day,
+            "sh_main_net_yi": _num(_cell(r, 1)),
+            "sh_main_pct": _num(_cell(r, 2)),
+            "sh_close": _num(_cell(r, 3)),
+            "sh_change_pct": _num(_cell(r, 4)),
+            "sz_main_net_yi": _num(_cell(r, 5)),
+            "sz_main_pct": _num(_cell(r, 6)),
+            "sz_close": _num(_cell(r, 7)),
+            "sz_change_pct": _num(_cell(r, 8)),
+        })
+
+    return {
+        "view": "market_fund_flow_hist",
+        "scope": "大盘资金流历史",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_board_fund_flow_hist(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """板块资金流历史（Phase 17.40，东财 push2his fflow daykline secid=90.BKxxxx）.
+
+    单视图（标题 ``# 板块资金流历史 | 板块名 | BKxxxx``，13 列）：日期 / 板块指数收盘·
+    涨跌幅(%) / 主力·超大单·大单·中单·小单 净流入(亿)·净占比(%)。与个股/大盘历史同构。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        day = _clean_cell(_cell(r, 0))
+        if not day or day == "-":
+            continue
+        items.append({
+            "date": day,
+            "index_close": _num(_cell(r, 1)),
+            "chg_pct": _num(_cell(r, 2)),
+            "main_yi": _num(_cell(r, 3)),
+            "main_pct": _num(_cell(r, 4)),
+            "super_yi": _num(_cell(r, 5)),
+            "super_pct": _num(_cell(r, 6)),
+            "big_yi": _num(_cell(r, 7)),
+            "big_pct": _num(_cell(r, 8)),
+            "mid_yi": _num(_cell(r, 9)),
+            "mid_pct": _num(_cell(r, 10)),
+            "small_yi": _num(_cell(r, 11)),
+            "small_pct": _num(_cell(r, 12)),
+        })
+
+    segs = [s.strip() for s in (md.strip().splitlines()[0] if md.strip() else "").split("|")]
+    return {
+        "view": "board_fund_flow_hist",
+        "scope": "板块资金流历史",
+        "board": segs[1] if len(segs) > 1 else str(params.get("board") or ""),
+        "code": segs[2] if len(segs) > 2 else "",
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_oil_price(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """全国各省成品油零售价（Phase 17.30，东财 RPTA_WEB_YJ_JH）.
+
+    单视图（标题 ``# 全国各省成品油零售价``，10 列）：调价日 / 省份 /
+    89#·92#·95# 汽油(元/升) 与 0#柴油(元/升) 各 价格 + 涨跌。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        city = _clean_cell(_cell(r, 1))
+        if not city or city == "-":
+            continue
+        items.append({
+            "date": _clean_cell(_cell(r, 0)),
+            "city": city,
+            "gas89": _num(_cell(r, 2)),
+            "gas89_chg": _num(_cell(r, 3)),
+            "gas92": _num(_cell(r, 4)),
+            "gas92_chg": _num(_cell(r, 5)),
+            "gas95": _num(_cell(r, 6)),
+            "gas95_chg": _num(_cell(r, 7)),
+            "diesel0": _num(_cell(r, 8)),
+            "diesel0_chg": _num(_cell(r, 9)),
+        })
+
+    return {
+        "view": "oil_price",
+        "scope": "全国各省成品油零售价",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_macro_oil_adjust(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """成品油调价历史（Phase 17.30，东财 RPTA_WEB_YJ_BD）.
+
+    单视图（标题 ``# 成品油调价历史``，5 列）：调价日期 / 汽油(元/吨) /
+    汽油涨跌(元/吨) / 柴油(元/吨) / 柴油涨跌(元/吨)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        day = _clean_cell(_cell(r, 0))
+        if not day or day == "-":
+            continue
+        items.append({
+            "date": day,
+            "gasoline": _num(_cell(r, 1)),
+            "gasoline_chg": _num(_cell(r, 2)),
+            "diesel": _num(_cell(r, 3)),
+            "diesel_chg": _num(_cell(r, 4)),
+        })
+
+    return {
+        "view": "oil_adjust",
+        "scope": "成品油调价历史",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_lhb_org_daily(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """机构买卖每日统计（Phase 17.31，东财 RPT_ORGANIZATION_TRADE_DETAILSNEW）.
+
+    单视图（标题 ``# 机构买卖每日统计``，15 列）：上榜日期 / 代码 / 简称 / 收盘价 /
+    涨跌幅 / 买卖机构数 / 买卖净额(万元) / 总成交额 / 占比 / 换手 / 流通市值 / 上榜原因。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 1))
+        if not code or code == "-":
+            continue
+        items.append({
+            "date": _clean_cell(_cell(r, 0)),
+            "code": code,
+            "name": _clean_cell(_cell(r, 2)),
+            "close": _num(_cell(r, 3)),
+            "change_pct": _num(_cell(r, 4)),
+            "buy_orgs": _num(_cell(r, 5)),
+            "sell_orgs": _num(_cell(r, 6)),
+            "buy_amt_wan": _num(_cell(r, 7)),
+            "sell_amt_wan": _num(_cell(r, 8)),
+            "net_buy_wan": _num(_cell(r, 9)),
+            "accum_amt_wan": _num(_cell(r, 10)),
+            "ratio_pct": _num(_cell(r, 11)),
+            "turnover_pct": _num(_cell(r, 12)),
+            "freecap_yi": _num(_cell(r, 13)),
+            "reason": _clean_cell(_cell(r, 14)),
+        })
+
+    return {
+        "view": "lhb_org_daily",
+        "scope": "机构买卖每日统计",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_lhb_org_seat(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """机构席位追踪（Phase 17.31，东财 RPT_ORGANIZATION_SEATNEW）.
+
+    单视图（标题 ``# 机构席位追踪``，17 列）：统计周期 / 代码 / 简称 / 所属板块 /
+    收盘价 / 涨跌幅 / 成交金额 / 上榜次数 / 买卖额·次数 / 净买额 / 近1·3·6·12月涨跌幅。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 1))
+        if not code or code == "-":
+            continue
+        items.append({
+            "cycle": _clean_cell(_cell(r, 0)),
+            "code": code,
+            "name": _clean_cell(_cell(r, 2)),
+            "board": _clean_cell(_cell(r, 3)),
+            "close": _num(_cell(r, 4)),
+            "change_pct": _num(_cell(r, 5)),
+            "amount_wan": _num(_cell(r, 6)),
+            "onlist_times": _num(_cell(r, 7)),
+            "buy_amt_wan": _num(_cell(r, 8)),
+            "buy_times": _num(_cell(r, 9)),
+            "sell_amt_wan": _num(_cell(r, 10)),
+            "sell_times": _num(_cell(r, 11)),
+            "net_buy_wan": _num(_cell(r, 12)),
+            "m1_pct": _num(_cell(r, 13)),
+            "m3_pct": _num(_cell(r, 14)),
+            "m6_pct": _num(_cell(r, 15)),
+            "y1_pct": _num(_cell(r, 16)),
+        })
+
+    return {
+        "view": "lhb_org_seat",
+        "scope": "机构席位追踪",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_lhb_stock_statistic(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """个股上榜统计（Phase 17.31，东财 RPT_BILLBOARD_TRADEALLNEW）.
+
+    单视图（标题 ``# 个股上榜统计``，20 列）：统计周期 / 代码 / 简称 / 最近上榜日 /
+    收盘价 / 涨跌幅 / 上榜次数 / 龙虎榜买卖净额(万元) / 机构次数·净额 / 近1·3·6·12月涨跌幅。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 1))
+        if not code or code == "-":
+            continue
+        items.append({
+            "cycle": _clean_cell(_cell(r, 0)),
+            "code": code,
+            "name": _clean_cell(_cell(r, 2)),
+            "last_date": _clean_cell(_cell(r, 3)),
+            "close": _num(_cell(r, 4)),
+            "change_pct": _num(_cell(r, 5)),
+            "onlist_times": _num(_cell(r, 6)),
+            "buy_amt_wan": _num(_cell(r, 7)),
+            "sell_amt_wan": _num(_cell(r, 8)),
+            "net_buy_wan": _num(_cell(r, 9)),
+            "deal_amt_wan": _num(_cell(r, 10)),
+            "org_buy_times": _num(_cell(r, 11)),
+            "org_sell_times": _num(_cell(r, 12)),
+            "org_net_buy_wan": _num(_cell(r, 13)),
+            "org_buy_amt_wan": _num(_cell(r, 14)),
+            "org_sell_amt_wan": _num(_cell(r, 15)),
+            "m1_pct": _num(_cell(r, 16)),
+            "m3_pct": _num(_cell(r, 17)),
+            "m6_pct": _num(_cell(r, 18)),
+            "y1_pct": _num(_cell(r, 19)),
+        })
+
+    return {
+        "view": "lhb_stock_statistic",
+        "scope": "个股上榜统计",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_lhb_seat_daily(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """每日活跃营业部（Phase 17.34，东财 RPT_OPERATEDEPT_ACTIVE）.
+
+    单视图（标题 ``# 每日活跃营业部 | YYYY-MM-DD``，9 列）：上榜日期 / 营业部简称 /
+    全称 / 买入次数 / 卖出次数 / 买入额·卖出额·净额(万元) / 上榜股。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        name = _clean_cell(_cell(r, 1))
+        if not name or name == "-":
+            continue
+        items.append({
+            "date": _clean_cell(_cell(r, 0)),
+            "abbr": name,
+            "full_name": _clean_cell(_cell(r, 2)),
+            "buy_times": _num(_cell(r, 3)),
+            "sell_times": _num(_cell(r, 4)),
+            "buy_amt_wan": _num(_cell(r, 5)),
+            "sell_amt_wan": _num(_cell(r, 6)),
+            "net_amt_wan": _num(_cell(r, 7)),
+            "stock": _clean_cell(_cell(r, 8)),
+        })
+
+    return {
+        "view": "lhb_seat_daily",
+        "scope": "每日活跃营业部",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_lhb_seat_statistic(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """营业部上榜统计（Phase 17.34，东财 RPT_OPERATEDEPT_LIST_STATISTICS）.
+
+    单视图（标题 ``# 营业部上榜统计 | 近一月``，9 列）：统计周期 / 营业部简称 /
+    全称 / 上榜次数 / 动用资金总额·买入·卖出(万元) / 买入·卖出次数。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        name = _clean_cell(_cell(r, 1))
+        if not name or name == "-":
+            continue
+        items.append({
+            "cycle": _clean_cell(_cell(r, 0)),
+            "abbr": name,
+            "full_name": _clean_cell(_cell(r, 2)),
+            "onlist_times": _num(_cell(r, 3)),
+            "amount_wan": _num(_cell(r, 4)),
+            "buy_amt_wan": _num(_cell(r, 5)),
+            "buy_times": _num(_cell(r, 6)),
+            "sell_amt_wan": _num(_cell(r, 7)),
+            "sell_times": _num(_cell(r, 8)),
+        })
+
+    return {
+        "view": "lhb_seat_statistic",
+        "scope": "营业部上榜统计",
+        "cycle": _title_segment(md) or (_clean_cell(_cell(rows[0], 0)) if rows else ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_lhb_seat_return(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """营业部回报排行（Phase 17.34，东财 RPT_RATEDEPT_RETURNT_RANKING）.
+
+    单视图（标题 ``# 营业部回报排行 | 近一月``，18 列）：统计周期 / 营业部简称 /
+    全称 + 上榜后 1/2/3/5/10 日三组（平均涨幅 / 上涨概率 / 样本数）。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        name = _clean_cell(_cell(r, 1))
+        if not name or name == "-":
+            continue
+        item: dict[str, Any] = {
+            "cycle": _clean_cell(_cell(r, 0)),
+            "abbr": name,
+            "full_name": _clean_cell(_cell(r, 2)),
+        }
+        for i, day in enumerate(("1", "2", "3", "5", "10")):
+            base = 3 + i * 3
+            item[f"avg_increase_{day}d_pct"] = _num(_cell(r, base))
+            item[f"rise_prob_{day}d_pct"] = _num(_cell(r, base + 1))
+            item[f"sample_{day}d"] = _num(_cell(r, base + 2))
+        items.append(item)
+
+    return {
+        "view": "lhb_seat_return",
+        "scope": "营业部回报排行",
+        "cycle": _title_segment(md) or (_clean_cell(_cell(rows[0], 0)) if rows else ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_margin_stock_hist(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """个股融资融券历史（Phase 17.34，东财 RPTA_WEB_RZRQ_GGMX）.
+
+    单视图（标题 ``# 个股融资融券历史 | 600519``，13 列）：日期 / 融资余额·买入·
+    偿还·净买入(元) / 融券余量·余额·卖出量·净卖出(股/元) / 两融余额 / 融资占比 /
+    收盘价 / 涨跌幅。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        d = _clean_cell(_cell(r, 0))
+        if not d or d == "-":
+            continue
+        items.append({
+            "date": d,
+            "rz_ye": _num(_cell(r, 1)),
+            "rz_buy": _num(_cell(r, 2)),
+            "rz_repay": _num(_cell(r, 3)),
+            "rz_net": _num(_cell(r, 4)),
+            "rq_vol": _num(_cell(r, 5)),
+            "rq_ye": _num(_cell(r, 6)),
+            "rq_sell_vol": _num(_cell(r, 7)),
+            "rq_net_sell": _num(_cell(r, 8)),
+            "rzrq_ye": _num(_cell(r, 9)),
+            "rz_pct": _num(_cell(r, 10)),
+            "close": _num(_cell(r, 11)),
+            "chg_pct": _num(_cell(r, 12)),
+        })
+
+    code = str(ticker or "").strip().split(".")[0]
+    return {
+        "view": "margin_stock_hist",
+        "code": code if code.isdigit() and len(code) == 6 else "",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_margin_board_interval(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """融资融券·板块区间明细（Phase 17.35，东财 RPTA_WEB_BKQJYMXN）.
+
+    单视图（标题 ``# 融资融券板块区间 | YYYY-MM-DD | 行业 | 3日``，10 列）：板块名称 /
+    融资余额·占比 / 区间融资买入·偿还·净买入(元) / 两融余额 / 融券余额·余量·净卖出。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        board = _clean_cell(_cell(r, 0))
+        if not board or board == "-":
+            continue
+        items.append({
+            "board": board,
+            "fin_balance": _num(_cell(r, 1)),
+            "fin_ratio_pct": _num(_cell(r, 2)),
+            "fin_buy": _num(_cell(r, 3)),
+            "fin_repay": _num(_cell(r, 4)),
+            "fin_netbuy": _num(_cell(r, 5)),
+            "margin_balance": _num(_cell(r, 6)),
+            "loan_balance": _num(_cell(r, 7)),
+            "loan_vol": _num(_cell(r, 8)),
+            "loan_netsell": _num(_cell(r, 9)),
+        })
+
+    # 标题形态：# 融资融券板块区间 | 2026-11-13 | 行业 | 3日
+    segs = [s.strip() for s in (md.strip().splitlines()[0] if md.strip() else "").split("|")]
+    return {
+        "view": "margin_board_interval",
+        "scope": "融资融券板块区间",
+        "trade_date": _extract_report_date(md, date or ""),
+        "board_type": segs[2] if len(segs) > 2 else "",
+        "interval_type": segs[3] if len(segs) > 3 else str(params.get("interval_type") or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_stock_trade_statistic(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """全国股票交易统计月度（Phase 17.35，东财 RPT_ECONOMY_STOCK_STATISTICS）.
+
+    单视图（标题 ``# 全国股票交易统计``，13 列）：月份 / 沪市总股本·总市值·成交额·
+    成交量·最高·最低 / 深市同构六列。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        month = _clean_cell(_cell(r, 0))
+        if not month or month == "-":
+            continue
+        items.append({
+            "month": month,
+            "sh_shares": _num(_cell(r, 1)),
+            "sh_market_cap": _num(_cell(r, 2)),
+            "sh_deal_amount": _num(_cell(r, 3)),
+            "sh_volume": _num(_cell(r, 4)),
+            "sh_high": _num(_cell(r, 5)),
+            "sh_low": _num(_cell(r, 6)),
+            "sz_shares": _num(_cell(r, 7)),
+            "sz_market_cap": _num(_cell(r, 8)),
+            "sz_deal_amount": _num(_cell(r, 9)),
+            "sz_volume": _num(_cell(r, 10)),
+            "sz_high": _num(_cell(r, 11)),
+            "sz_low": _num(_cell(r, 12)),
+        })
+
+    return {
+        "view": "stock_trade_statistic",
+        "scope": "全国股票交易统计",
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_stock_fund_flow_rank(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """个股资金流排名（Phase 17.35，东财 push2 clist）.
+
+    单视图（标题 ``# 个股资金流排名 | 净流入 | f62``，14 列）：代码 / 名称 / 最新价 /
+    涨跌幅 / 主力·超大单·大单·中单·小单 净流入(亿)·净占比(%)。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "price": _num(_cell(r, 2)),
+            "change_pct": _num(_cell(r, 3)),
+            "main_yi": _num(_cell(r, 4)),
+            "main_pct": _num(_cell(r, 5)),
+            "super_yi": _num(_cell(r, 6)),
+            "super_pct": _num(_cell(r, 7)),
+            "big_yi": _num(_cell(r, 8)),
+            "big_pct": _num(_cell(r, 9)),
+            "mid_yi": _num(_cell(r, 10)),
+            "mid_pct": _num(_cell(r, 11)),
+            "small_yi": _num(_cell(r, 12)),
+            "small_pct": _num(_cell(r, 13)),
+        })
+
+    segs = [s.strip() for s in (md.strip().splitlines()[0] if md.strip() else "").split("|")]
+    fid_to_key = {"f62": "main", "f66": "super", "f72": "big", "f78": "mid", "f84": "small"}
+    return {
+        "view": "stock_fund_flow_rank",
+        "scope": "个股资金流排名",
+        "sort": fid_to_key.get(segs[-1] if segs else "", "main"),
+        "order": "asc" if (segs[1] if len(segs) > 1 else "") == "净流出" else "desc",
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_margin_market_hist(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """融资融券·市场历史（Phase 17.36，东财 RPTA_WEB_RZRQ_LSSH）.
+
+    单视图（标题 ``# 融资融券市场历史 | 沪证``，12 列）：日期 / 融资余额·买入·偿还·
+    净买入(元) / 融券余量·余额·卖出量(股·元) / 两融余额 / 融资余额占比 / 指数收盘·涨跌幅。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        d = _clean_cell(_cell(r, 0))
+        if not d or d == "-":
+            continue
+        items.append({
+            "date": d,
+            "rz_ye": _num(_cell(r, 1)),
+            "rz_buy": _num(_cell(r, 2)),
+            "rz_repay": _num(_cell(r, 3)),
+            "rz_net": _num(_cell(r, 4)),
+            "rq_vol": _num(_cell(r, 5)),
+            "rq_ye": _num(_cell(r, 6)),
+            "rq_sell_vol": _num(_cell(r, 7)),
+            "rzrq_ye": _num(_cell(r, 8)),
+            "rz_pct": _num(_cell(r, 9)),
+            "index_close": _num(_cell(r, 10)),
+            "index_chg_pct": _num(_cell(r, 11)),
+        })
+
+    segs = [s.strip() for s in (md.strip().splitlines()[0] if md.strip() else "").split("|")]
+    market_label = segs[1] if len(segs) > 1 else ""
+    market_map = {"沪证": "sh", "深证": "sz", "全市场合计": "total"}
+    return {
+        "view": "margin_market_hist",
+        "scope": "融资融券市场历史",
+        "market": market_map.get(market_label, str(params.get("market") or "")),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_holder_change_summary(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """股东/高管增减持·市场概况（Phase 17.36，东财 GDSCTJ/GGSCTJ）.
+
+    单视图（标题 ``# 增减持市场概况 | 股东增减持 | 日``，11 列）：日期 / 增持·减持
+    金额(万元)·次数 / 净变动金额(万元) / 增持·减持·净变动股数(万股) / 沪深300 收盘·涨跌幅。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        d = _clean_cell(_cell(r, 0))
+        if not d or d == "-":
+            continue
+        items.append({
+            "date": d,
+            "increase_amt_wan": _num(_cell(r, 1)),
+            "increase_times": _num(_cell(r, 2)),
+            "decrease_amt_wan": _num(_cell(r, 3)),
+            "decrease_times": _num(_cell(r, 4)),
+            "net_amt_wan": _num(_cell(r, 5)),
+            "increase_shares_wan": _num(_cell(r, 6)),
+            "decrease_shares_wan": _num(_cell(r, 7)),
+            "net_shares_wan": _num(_cell(r, 8)),
+            "hs300_close": _num(_cell(r, 9)),
+            "hs300_chg_pct": _num(_cell(r, 10)),
+        })
+
+    segs = [s.strip() for s in (md.strip().splitlines()[0] if md.strip() else "").split("|")]
+    kind_label = segs[1] if len(segs) > 1 else ""
+    period_label = segs[2] if len(segs) > 2 else ""
+    return {
+        "view": "holder_change_summary",
+        "scope": "增减持市场概况",
+        "kind": "executive" if kind_label == "高管持股" else "shareholder",
+        "period": {"日": "day", "月": "month", "季": "quarter"}.get(period_label, str(params.get("period") or "")),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_top_holders(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """十大股东（Phase 17.37，东财 RPT_F10_EH_HOLDERS）.
+
+    单视图（标题 ``# 十大股东 | 600519``，8 列）：报告期 / 排名 / 股东名称 / 股份类型 /
+    持股数量(股) / 持股比例(%) / 持股市值(亿) / 持股变动。与 ``free_holders``（十大
+    流通股东）互补：含限售股份。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        name = _clean_cell(_cell(r, 2))
+        if not name or name == "-":
+            continue
+        items.append({
+            "date": _clean_cell(_cell(r, 0)),
+            "rank": _num(_cell(r, 1)),
+            "holder_name": name,
+            "shares_type": _clean_cell(_cell(r, 3)),
+            "hold_num": _num(_cell(r, 4)),
+            "hold_ratio_pct": _num(_cell(r, 5)),
+            "mkt_cap_yi": _num(_cell(r, 6)),
+            "change": _clean_cell(_cell(r, 7)),
+        })
+
+    code = str(ticker or "").strip().split(".")[0]
+    return {
+        "view": "top_holders",
+        "scope": "十大股东",
+        "code": code if code.isdigit() and len(code) == 6 else "",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+def _parse_tick_big_trades(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """大笔成交复盘（Phase 17.68，腾讯 T-1 分笔归档）.
+
+    单视图（标题 ``# 大笔成交复盘 | sh600519``，5 列）：时间 / 方向 / 价格 /
+    成交量(手) / 成交额(万)，按时间倒序。threshold 参数回传供面板展示。
+    """
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        t = _clean_cell(_cell(r, 0))
+        if not t or t == "-":
+            continue
+        items.append({
+            "time": t,
+            "side": _clean_cell(_cell(r, 1)),
+            "price": _num(_cell(r, 2)),
+            "vol": _num(_cell(r, 3)),
+            "amount_wan": _num(_cell(r, 4)),
+        })
+
+    segs = [s.strip() for s in (md.strip().splitlines()[0] if md.strip() else "").split("|")]
+    code = segs[1] if len(segs) > 1 else ""
+    return {
+        "view": "tick_big_trades",
+        "scope": "大笔成交复盘",
+        "code": code.split("600")[0] and code.lstrip("shzbj") or "",
+        "threshold": params.get("threshold"),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_org_survey(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """机构调研明细（Phase 17.20，东财 RPT_ORG_SURVEY）.
+
+    表头 8 列: 代码 | 简称 | 调研机构 | 机构类型 | 调研日期 | 公告日期 |
+    接待方式 | 接待地点
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "org": _clean_cell(_cell(r, 2)),
+            "org_type": _clean_cell(_cell(r, 3)),
+            "survey_date": _clean_cell(_cell(r, 4)),
+            "notice_date": _clean_cell(_cell(r, 5)),
+            "receive_way": _clean_cell(_cell(r, 6)),
+            "receive_place": _clean_cell(_cell(r, 7)),
+        })
+    return {
+        "view": "org_survey",
+        "trade_date": _extract_report_date(md, date or ""),
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_national_hold(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """国家队 / 重要机构持股（Phase 17.12，东财 gjdcg 域）.
+
+    四视图由标题反解：
+    ``# 国家队持股概览 | 2026-06-30``（3 列：主体/持股市值(亿元)/占总市值比例(%)）/
+    ``# 国家队持有个股 | 2026-06-30``（9 列）/
+    ``# 国家队持股行业分布 | 2026-06-30``（7 列）/
+    ``# 国家队持股机构统计 | 2026-06-30``（8 列）。
+    """
+    view = "stocks"
+    for raw in md.splitlines():
+        line = raw.strip()
+        if not line.startswith("# "):
+            continue
+        if "概览" in line:
+            view = "summary"
+        elif "行业分布" in line:
+            view = "industry"
+        elif "机构统计" in line:
+            view = "orgs"
+        elif "个股" in line:
+            view = "stocks"
+        break
+
+    trade_date = _extract_report_date(md, date or "")
+    _, rows = _md_table_rows(md)
+    items: list[dict[str, Any]] = []
+
+    if view == "summary":
+        for r in rows:
+            subject = _clean_cell(_cell(r, 0))
+            if not subject or subject == "-":
+                continue
+            items.append({
+                "subject": subject,
+                "hold_cap": _num(_cell(r, 1)),
+                "cap_ratio_pct": _num(_cell(r, 2)),
+            })
+    elif view == "stocks":
+        for r in rows:
+            code = _clean_cell(_cell(r, 0))
+            if not code or code == "-":
+                continue
+            items.append({
+                "code": code,
+                "name": _clean_cell(_cell(r, 1)),
+                "org_num": _num(_cell(r, 2)),
+                "shares": _num(_cell(r, 3)),
+                "hold_cap": _num(_cell(r, 4)),
+                "shares_ratio_pct": _num(_cell(r, 5)),
+                "shares_change": _num(_cell(r, 6)),
+                "cap_change": _num(_cell(r, 7)),
+                "ratio_change": _num(_cell(r, 8)),
+            })
+    elif view == "industry":
+        for r in rows:
+            name = _clean_cell(_cell(r, 0))
+            if not name or name == "-":
+                continue
+            items.append({
+                "industry": name,
+                "avg_shares_ratio_pct": _num(_cell(r, 1)),
+                "hold_count": _num(_cell(r, 2)),
+                "industry_count": _num(_cell(r, 3)),
+                "shares": _num(_cell(r, 4)),
+                "hold_cap": _num(_cell(r, 5)),
+                "industry_cap": _num(_cell(r, 6)),
+            })
+    else:  # orgs
+        for r in rows:
+            name = _clean_cell(_cell(r, 0))
+            if not name or name == "-":
+                continue
+            items.append({
+                "holder": name,
+                "hold_count": _num(_cell(r, 1)),
+                "shares": _num(_cell(r, 2)),
+                "hold_cap": _num(_cell(r, 3)),
+                "shares_ratio_pct": _num(_cell(r, 4)),
+                "shares_change": _num(_cell(r, 5)),
+                "cap_change": _num(_cell(r, 6)),
+                "avg_shares_ratio_pct": _num(_cell(r, 7)),
+            })
+
+    return {
+        "view": view,
+        "trade_date": trade_date,
+        "items": items,
+        "total": len(items),
+    }
+
+
+def _parse_stock_comment(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """千股千评（Phase 17.07，东财 RPT_DMSK_TS_STOCKNEW）.
+
+    表头 12 列: 代码 | 简称 | 最新价 | 涨跌幅 | 换手率 | 市盈率 | 主力成本 |
+    机构参与度 | 综合得分 | 目前排名 | 上升 | 关注指数
+    个股模式逐日（报告期降序）；市场模式最新交易日按 RANK 升序。
+    """
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        code = _clean_cell(_cell(r, 0))
+        if not code or code == "-":
+            continue
+        items.append({
+            "code": code,
+            "name": _clean_cell(_cell(r, 1)),
+            "close_price": _num(_cell(r, 2)),
+            "change_pct": _num(_cell(r, 3)),
+            "turnover_pct": _num(_cell(r, 4)),
+            "pe_dynamic": _num(_cell(r, 5)),
+            "prime_cost": _num(_cell(r, 6)),
+            "org_participate_pct": _num(_cell(r, 7)),
+            "total_score": _num(_cell(r, 8)),
+            "rank": _num(_cell(r, 9)),
+            "rank_up": _num(_cell(r, 10)),
+            "focus": _num(_cell(r, 11)),
+        })
+    return {"items": items, "total": len(items)}
+
+
+def _parse_core_themes(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """核心题材（Phase 17.05，东财 F10 CoreConception）— 双节解析.
+
+    所属板块（板块|精准匹配|板块排名） / 核心题材（题材|分类|内容）
+    → ``{boards, themes}``；内容后端已截断至 120 字符。
+    """
+    sections: dict[str, list[dict[str, Any]]] = {"boards": [], "themes": []}
+    key_map = {"所属板块": "boards", "核心题材": "themes"}
+    current: str | None = None
+    for raw in md.splitlines():
+        line = raw.strip()
+        if line.startswith("## "):
+            current = key_map.get(line[3:].strip())
+            continue
+        if current is None or "|" not in line:
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        first = _clean_cell(_cell(cells, 0))
+        if first == "-" or first in ("板块", "题材"):
+            continue  # header rows
+        if current == "boards":
+            sections["boards"].append({
+                "board_name": first,
+                "is_precise": _clean_cell(_cell(cells, 1)),
+                "board_rank": _num(_cell(cells, 2)),
+            })
+        else:
+            sections["themes"].append({
+                "keyword": first,
+                "classification": _clean_cell(_cell(cells, 1)),
+                "content": _clean_cell(_cell(cells, 2)),
+            })
+    return {
+        "boards": {"items": sections["boards"], "total": len(sections["boards"])},
+        "themes": {"items": sections["themes"], "total": len(sections["themes"])},
+    }
 
 
 def _parse_stock_notices(
@@ -2399,14 +5431,66 @@ def _parse_margin_market_stat(
     return {"items": items, "total": len(items)}
 
 
+def _parse_margin_industry(
+    md: str, ticker: str, date: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """融资融券板块分布（Phase 12 余项，东财 ``RPTA_WEB_BKJYMXN``）.
+
+    表头 6 列: 板块 | 融资余额(亿) | 融资余额占比% | 融券余额(亿) |
+    两融余额(亿) | 占流通市值比%。亿字段 ×1e8 存元（与 margin_detail 同口径），
+    占比字段存百分数。
+
+    兼容旧 ``MarginIndustryItem`` 契约（``industry`` / ``margin_ratio_pct`` /
+    ``short_ratio_pct``），并补充余额与市值比字段供面板展示。
+    """
+    import re as _re
+
+    board_type = "-"
+    m = _re.search(r"#\s*融资融券(\S+?)分布", md)
+    if m:
+        board_type = m.group(1)
+    date_m = _re.search(r"分布\s*\|\s*(\d{4}-\d{2}-\d{2})", md)
+    anchor = date_m.group(1) if date_m else date
+    total_m = _re.search(r"共\s*([\d,]+)\s*个", md)
+    total = int(total_m.group(1).replace(",", "")) if total_m else 0
+
+    def _yi_to_yuan(text: str) -> float | None:
+        v = _num(text)
+        return None if v is None else v * 1e8
+
+    _, rows = _md_table_rows(md)
+    items = []
+    for r in rows:
+        name = _clean_cell(_cell(r, 0))
+        if not name or name == "-" or name == "板块":
+            continue
+        items.append({
+            "board_code": "",
+            "industry": name,
+            "name": name,
+            "margin_balance": _yi_to_yuan(_cell(r, 1)),
+            "margin_ratio_pct": _num(_cell(r, 2)),
+            "short_balance": _yi_to_yuan(_cell(r, 3)),
+            "total_balance": _yi_to_yuan(_cell(r, 4)),
+            "market_cap_ratio_pct": _num(_cell(r, 5)),
+        })
+    if not total:
+        total = len(items)
+    return {
+        "items": items,
+        "board_type": board_type,
+        "date": anchor,
+        "total": total,
+    }
+
 
 def _parse_institutional_hold(
     md: str, ticker: str, date: str, params: dict[str, Any]
 ) -> dict[str, Any]:
-    """机构持股明细.
+    """机构持股（东财 十大流通股东持股分析）.
 
-    序号 | 证券代码 | 证券简称 | 所属行业 | 持股机构数 | 持仓数量(万股) |
-    持仓市值(万元) | 占总股本比例(%) | 占已流通A股比例(%) | 较上期增减(万股) | 仓位类型
+    序号 | 证券代码 | 证券简称 | 股东名称 | 股东类型 | 持股数量 |
+    数量变化 | 数量变化比例 | 持股变动 | 流通市值
     """
     _, rows = _md_table_rows(md)
     items = [
@@ -2414,14 +5498,13 @@ def _parse_institutional_hold(
             "index": _num(_cell(r, 0)),
             "code": _cell(r, 1),
             "name": _cell(r, 2),
-            "industry": _cell(r, 3),
-            "inst_count": _num(_cell(r, 4)),
-            "shares_wan": _num(_cell(r, 5)),
-            "market_value_wan": _num(_cell(r, 6)),
-            "total_pct": _num(_cell(r, 7)),
-            "float_pct": _num(_cell(r, 8)),
-            "change_wan": _num(_cell(r, 9)),
-            "position_type": _cell(r, 10),
+            "holder": _cell(r, 3),
+            "holder_type": _cell(r, 4),
+            "shares": _num(_cell(r, 5)),
+            "shares_change": _num(_cell(r, 6)),
+            "change_pct": _num(_cell(r, 7)),
+            "change_dir": _cell(r, 8),
+            "float_value": _num(_cell(r, 9)),
         }
         for r in rows
     ]
@@ -2438,14 +5521,17 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
         get_balance_sheet,
         get_cashflow,
         get_chip_distribution,
+        get_chip_distribution_structured,
         get_concept_blocks,
         get_dragon_tiger_board,
+        get_dragon_tiger_board_structured,
         get_hot_stocks,
         get_income_statement,
         get_industry_comparison,
         get_insider_transactions,
         get_lockup_expiry,
         get_northbound_flow,
+        get_northbound_flow_structured,
         get_profit_forecast,
     )
     # Phase 7 imports
@@ -2455,8 +5541,11 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
     )
     from tradingagents.dataflows.a_stock.margin_trading import (
         get_margin_detail,
+        get_margin_detail_structured,
         get_margin_market_stat,
+        get_margin_market_stat_structured,
         get_margin_industry,
+        get_margin_industry_structured,
     )
     from tradingagents.dataflows.a_stock.investment_calendar import (
         get_investment_calendar,
@@ -2514,6 +5603,13 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
         get_pledge_stock,
     )
     from tradingagents.dataflows.a_stock.convert_bond import get_convert_bond_list
+    from tradingagents.dataflows.a_stock.goodwill import (
+        get_goodwill_market,
+        get_goodwill_industry,
+        get_goodwill_stock,
+        get_goodwill_predict,
+        get_shareholder_meeting,
+    )
     from tradingagents.dataflows.a_stock.stock_notices import get_stock_notices
     from tradingagents.dataflows.a_stock.research_reports import get_research_reports
     from tradingagents.dataflows.a_stock.futures_position import (
@@ -2546,20 +5642,236 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
         get_macro_pmi,
         get_macro_overview,
     )
+    # Phase 15.02: 再融资（增发/配股）+ 估值分析 + 高管持股（东财 datacenter，实测核实）
+    from tradingagents.dataflows.a_stock.refinancing import (
+        get_seo_detail,
+        get_rights_issue,
+    )
+    from tradingagents.dataflows.a_stock.stock_valuation import (
+        get_valuation_analysis,
+    )
+    from tradingagents.dataflows.a_stock.executive_hold import (
+        get_executive_hold,
+    )
+    # Phase 16.01: 公司大事（重大合同/并购重组）（东财 datacenter，实测核实）
+    from tradingagents.dataflows.a_stock.corporate_events import (
+        get_major_contract,
+        get_mna_activity,
+    )
+    # Phase 16.02: 委托理财 + 预约披露（东财 datacenter，实测核实）
+    from tradingagents.dataflows.a_stock.wealth_mgmt import (
+        get_wealth_mgmt,
+        get_wealth_mgmt_stat,
+    )
+    from tradingagents.dataflows.a_stock.disclosure_schedule import (
+        get_disclosure_schedule,
+    )
+    # Phase 16.03: 关联交易 + 期权龙虎榜（东财 datacenter，实测核实）
+    from tradingagents.dataflows.a_stock.related_parties import (
+        get_related_trade,
+    )
+    from tradingagents.dataflows.a_stock.option_billboard import (
+        get_option_billboard,
+    )
+    # Phase 16.04: 转融通（个股出借明细/月度统计/费率）（东财 datacenter，实测核实）
+    from tradingagents.dataflows.a_stock.securities_lending import (
+        get_lending_detail,
+        get_lending_monthly,
+        get_lending_rate,
+    )
+    # Phase 17.01: 停复牌 + 公司证券投资（东财 datacenter，实测核实）
+    from tradingagents.dataflows.a_stock.suspend_resume import (
+        get_suspend_resume,
+    )
+    from tradingagents.dataflows.a_stock.stock_investment import (
+        get_stock_investment,
+    )
+    # Phase 17.04: 业绩报表（实际披露业绩）（东财 datacenter，实测核实）
+    from tradingagents.dataflows.a_stock.earnings_report import (
+        get_earnings_report,
+    )
+    # Phase 17.05: 核心题材（东财 F10 CoreConception，实测核实）
+    from tradingagents.dataflows.a_stock.core_themes import (
+        get_core_themes,
+    )
+    # Phase 17.06: 涨停板行情（东财 push2ex 五池，实测核实）
+    from tradingagents.dataflows.a_stock.limit_pools import (
+        get_limit_pool,
+    )
+    # Phase 17.07: 千股千评（东财 datacenter，实测核实）
+    from tradingagents.dataflows.a_stock.stock_comment import (
+        get_stock_comment,
+    )
+    from tradingagents.dataflows.a_stock.index_constituents import (
+        get_index_constituents,
+    )
+    from tradingagents.dataflows.a_stock.concerted_action import (
+        get_concerted_action,
+    )
+    # Phase 17.10: 股东/高管增减持排名（东财 gdggcg 域，实测核实）
+    from tradingagents.dataflows.a_stock.holder_change_rank import (
+        get_holder_change_rank,
+    )
+    # Phase 17.11: 沪深港通（东财 hsgt 域，实测核实）
+    from tradingagents.dataflows.a_stock.hsgt_flow import (
+        get_hsgt_deal_history,
+        get_hsgt_north_netbuy,
+        get_hsgt_top10,
+    )
+    # Phase 17.12: 国家队 / 重要机构持股（东财 gjdcg 域，实测核实）
+    from tradingagents.dataflows.a_stock.national_hold import (
+        get_national_hold_industry,
+        get_national_hold_orgs,
+        get_national_hold_stocks,
+        get_national_hold_summary,
+    )
+    # Phase 17.13/17.14: 沪深港通持股（东财 hsgtcg 域，实测核实）
+    from tradingagents.dataflows.a_stock.hsgt_hold import (
+        get_hsgt_board_rank,
+        get_hsgt_hold_north,
+        get_hsgt_hold_org,
+        get_hsgt_hold_south,
+    )
+    # Phase 17.15: 机构持仓股（东财 zlsj 域 / RPT_MAIN_ORGHOLD，实测核实）
+    from tradingagents.dataflows.a_stock.inst_hold_rank import (
+        get_inst_hold_rank,
+    )
+    # Phase 17.16: 限售解禁（东财 xsjj 域 / RPT_LIFT_STAGE 等，实测核实）
+    from tradingagents.dataflows.a_stock.share_lift import (
+        get_share_lift_calendar,
+        get_share_lift_detail,
+        get_share_lift_summary,
+    )
+    # Phase 17.17: 股东户数排行（东财 gdhs 域 / RPT_HOLDERNUMLATEST，实测核实）
+    from tradingagents.dataflows.a_stock.holder_num_rank import (
+        get_holder_num_rank,
+    )
+    # Phase 17.18: 打新收益率（东财 RPTA_APP_IPOAPPLY，实测核实）
+    from tradingagents.dataflows.a_stock.ipo_yield import (
+        get_ipo_yield,
+    )
+    # Phase 17.19: 宏观·银行货币（东财 cjsj 域 RPT_ECONOMY_*，实测核实）
+    from tradingagents.dataflows.a_stock.macro_money import (
+        get_macro_credit,
+        get_macro_rrr,
+        get_macro_supply,
+    )
+    # Phase 17.20: 机构调研明细（东财 RPT_ORG_SURVEY，实测核实）
+    from tradingagents.dataflows.a_stock.org_survey import (
+        get_org_survey,
+    )
+    # Phase 17.22: 宏观·增长与需求（东财 cjsj 域 RPT_ECONOMY_*，实测核实）
+    from tradingagents.dataflows.a_stock.macro_economy import (
+        get_macro_industrial,
+        get_macro_investment,
+        get_macro_retail,
+    )
+    # Phase 17.23: 宏观·对外经济（东财 cjsj 域 RPT_ECONOMY_*，实测核实）
+    from tradingagents.dataflows.a_stock.macro_external import (
+        get_macro_customs,
+        get_macro_reserves,
+    )
+    # Phase 17.24: 宏观·财政收支（东财 cjsj 域 RPT_ECONOMY_*，实测核实）
+    from tradingagents.dataflows.a_stock.macro_fiscal import (
+        get_macro_fiscal_income,
+        get_macro_tax,
+    )
+    # Phase 17.25: 宏观·景气与价格指数（东财 cjsj 域 RPT_ECONOMY_*，实测核实）
+    from tradingagents.dataflows.a_stock.macro_index import (
+        get_macro_boom_index,
+        get_macro_consumer_confidence,
+        get_macro_goods_index,
+    )
+    # Phase 17.26: 宏观·货币补充与外商直接投资（东财 cjsj 域，实测核实）
+    from tradingagents.dataflows.a_stock.macro_money import (
+        get_macro_forex_deposit,
+        get_macro_forex_loan,
+    )
+    from tradingagents.dataflows.a_stock.macro_external import (
+        get_macro_fdi,
+    )
+    # Phase 17.27: 宏观·房价指数（东财 cjsj 域 RPT_ECONOMY_HOUSE_PRICE，实测核实）
+    from tradingagents.dataflows.a_stock.macro_house import (
+        get_macro_house_price,
+    )
+    # Phase 17.28: 宏观·利率与国债收益率（东财 cjsj 域 RPTA_WEB_*，实测核实）
+    from tradingagents.dataflows.a_stock.macro_rates import (
+        get_macro_lpr,
+        get_macro_treasury_yield,
+    )
+    # Phase 17.29: 资金流向历史（东财 push2his fflow daykline，实测核实）
+    from tradingagents.dataflows.a_stock.fund_flow_hist import (
+        get_market_fund_flow_hist,
+        get_board_fund_flow_hist,
+        get_stock_fund_flow_hist,
+    )
+    # Phase 17.30: 成品油价格（东财 cjsj 域 RPTA_WEB_YJ_*，实测核实）
+    from tradingagents.dataflows.a_stock.oil_price import (
+        get_macro_oil_adjust,
+        get_macro_oil_price,
+    )
+    # Phase 17.31: 龙虎榜·机构与个股统计（东财 lhb 域，实测核实）
+    from tradingagents.dataflows.a_stock.lhb_stats import (
+        get_lhb_org_daily,
+        get_lhb_org_seat,
+        get_lhb_stock_statistic,
+    )
+    # Phase 17.34: 龙虎榜·营业部统计（东财 lhb 域营业部维度，实测核实）
+    from tradingagents.dataflows.a_stock.lhb_seat import (
+        get_lhb_seat_daily,
+        get_lhb_seat_return,
+        get_lhb_seat_statistic,
+    )
+    # Phase 17.34: 个股融资融券历史（东财 rzrq 域个股维度，实测核实）
+    from tradingagents.dataflows.a_stock.margin_stock_hist import (
+        get_margin_stock_hist,
+    )
+    # Phase 17.34: 宏观·PPI（东财 cjsj 域 RPT_ECONOMY_PPI，实测核实）
+    from tradingagents.dataflows.a_stock.macro_index import (
+        get_macro_ppi,
+    )
+    # Phase 17.35: 融资融券·板块区间明细（东财 rzrq 域 RPTA_WEB_BKQJYMXN，实测核实）
+    from tradingagents.dataflows.a_stock.margin_board_interval import (
+        get_margin_board_interval,
+    )
+    # Phase 17.35: 全国股票交易统计月度（东财 cjsj 域 RPT_ECONOMY_STOCK_STATISTICS，实测核实）
+    from tradingagents.dataflows.a_stock.stock_trade_statistic import (
+        get_stock_trade_statistic,
+    )
+    # Phase 17.35: 个股资金流排名（东财 push2 clist，实测核实 + IP 直连降级）
+    from tradingagents.dataflows.a_stock.stock_fund_flow_rank import (
+        get_stock_fund_flow_rank,
+    )
+    # Phase 17.36: 融资融券·市场历史（东财 rzrq 域 RPTA_WEB_RZRQ_LSSH，实测核实）
+    from tradingagents.dataflows.a_stock.margin_market_hist import (
+        get_margin_market_hist,
+    )
+    # Phase 17.36: 股东/高管增减持·市场概况（东财 gdggcg 域 GDSCTJ/GGSCTJ，实测核实）
+    from tradingagents.dataflows.a_stock.holder_change_summary import (
+        get_holder_change_summary,
+    )
+    # Phase 17.37: 十大股东（东财 F10 RPT_F10_EH_HOLDERS，实测核实）
+    from tradingagents.dataflows.a_stock.top_holders import (
+        get_top_holders,
+    )
+    # Phase 17.68: 大笔成交复盘（腾讯 T-1 分笔归档，实测核实）
+    from tradingagents.dataflows.a_stock.tick_trades import (
+        get_tick_big_trades,
+    )
     from tradingagents.dataflows.a_stock.stock_info_panel import (
         get_stock_info_panel,
     )
 
-    def _call_chip(ticker: str, date: str, p: dict[str, Any]) -> str:
-        return get_chip_distribution(ticker, date, days=int(p.get("days", 90)))
+    def _call_chip(ticker: str, date: str, p: dict[str, Any]):
+        return get_chip_distribution_structured(ticker, date, days=int(p.get("days", 90)))
 
-    def _call_dragon(ticker: str, date: str, p: dict[str, Any]) -> str:
-        return get_dragon_tiger_board(
+    def _call_dragon(ticker: str, date: str, p: dict[str, Any]):
+        return get_dragon_tiger_board_structured(
             ticker, date, look_back_days=int(p.get("look_back_days", 30))
         )
 
-    def _call_northbound(ticker: str, date: str, p: dict[str, Any]) -> str:
-        return get_northbound_flow(date, include_history=bool(p.get("include_history", True)))
+    def _call_northbound(ticker: str, date: str, p: dict[str, Any]):
+        return get_northbound_flow_structured(date, include_history=bool(p.get("include_history", True)))
 
     def _call_concept(ticker: str, date: str, p: dict[str, Any]) -> str:
         return get_concept_blocks(ticker)
@@ -2577,7 +5889,27 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
         return get_hot_stocks(date)
 
     def _call_insider(ticker: str, date: str, p: dict[str, Any]) -> str:
-        return get_insider_transactions(ticker)
+        md = get_insider_transactions(ticker)
+        # mootdx F10（通达信 TCP 7709）在受限网络下不可用；降级到交易所
+        # 董监高持股变动（SSE/SZSE/BSE，经 akshare/直连）的个股切片。
+        low = (md or "")[:400]
+        mootdx_broken = (
+            not md
+            or "Error retrieving" in low
+            or "No insider/shareholder data" in low
+            or "mootdx" in low
+            or "通达信" in low
+        )
+        if mootdx_broken:
+            try:
+                fb = get_insider_change_chart(
+                    ticker=ticker, market="all", curr_date=date
+                )
+                if fb:
+                    return fb
+            except Exception:  # noqa: BLE001 - fallback is best-effort
+                pass
+        return md
 
     # Phase 7 call functions
     def _call_ipo_decl(ticker: str, date: str, p: dict[str, Any]) -> str:
@@ -2586,14 +5918,21 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
     def _call_ipo_list(ticker: str, date: str, p: dict[str, Any]) -> str:
         return get_ipo_listing(date)
 
-    def _call_margin_detail(ticker: str, date: str, p: dict[str, Any]) -> str:
-        return get_margin_detail(market=str(p.get("market", "sh")), curr_date=date)
+    def _call_margin_detail(ticker: str, date: str, p: dict[str, Any]) -> Any:
+        from tradingagents.dataflows.a_stock.margin_trading import get_margin_detail_structured
+        return get_margin_detail_structured(market=str(p.get("market", "sh")), curr_date=date)
 
-    def _call_margin_stat(ticker: str, date: str, p: dict[str, Any]) -> str:
-        return get_margin_market_stat(market=str(p.get("market", "total")), curr_date=date)
+    def _call_margin_stat(ticker: str, date: str, p: dict[str, Any]) -> Any:
+        from tradingagents.dataflows.a_stock.margin_trading import get_margin_market_stat_structured
+        return get_margin_market_stat_structured(market=str(p.get("market", "total")), curr_date=date)
 
-    def _call_margin_industry(ticker: str, date: str, p: dict[str, Any]) -> str:
-        return get_margin_industry(curr_date=date)
+    def _call_margin_industry(ticker: str, date: str, p: dict[str, Any]) -> Any:
+        from tradingagents.dataflows.a_stock.margin_trading import get_margin_industry_structured
+        return get_margin_industry_structured(
+            curr_date=date,
+            board_type=str(p.get("board_type", "industry")),
+            page_size=int(p.get("page_size", 200)),
+        )
 
     def _call_investment_calendar(ticker: str, date: str, p: dict[str, Any]) -> str:
         return get_investment_calendar(date)
@@ -2645,8 +5984,11 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
 
     # 工单 17 余项 — 机构一致预期（东财 RPT_WEB_RESPREDICT，实测核实）
     def _call_consensus_estimate(ticker: str, date: str, p: dict[str, Any]) -> str:
+        t = ticker.strip()
+        # "000000" is the market-page sentinel → market mode (top N by 机构数).
+        code = t if (is_astock_code(t) and t != "000000") else None
         return get_consensus_estimate(
-            ticker if is_astock_code(ticker) else None,
+            code,
             page_size=int(p.get("page_size", 50)),
         )
 
@@ -2767,6 +6109,133 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
     def _call_convert_bond_list(ticker: str, date: str, p: dict[str, Any]) -> str:
         return get_convert_bond_list(page_size=int(p.get("page_size", 50)))
 
+    # Phase 15.01 call functions — 商誉（东财 datacenter 特色数据，实测核实）
+    def _call_goodwill_market(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_goodwill_market(page_size=int(p.get("page_size", 12)))
+
+    def _call_goodwill_industry(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_goodwill_industry(
+            report_date=str(p.get("report_date", "")),
+            page_size=int(p.get("page_size", 50)),
+        )
+
+    def _call_goodwill_stock(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_goodwill_stock(
+            report_date=str(p.get("report_date", "")),
+            page_size=int(p.get("page_size", 50)),
+            market=str(p.get("market", "")),
+        )
+
+    def _call_goodwill_predict(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_goodwill_predict(
+            report_date=str(p.get("report_date", "")),
+            page_size=int(p.get("page_size", 50)),
+        )
+
+    # Phase 15.01 call function — 股东大会（东财 datacenter，实测核实）
+    def _call_shareholder_meeting(ticker: str, date: str, p: dict[str, Any]) -> str:
+        t = ticker.strip()
+        code = t if (is_astock_code(t) and t != "000000") else ""
+        return get_shareholder_meeting(
+            ticker=code,
+            curr_date=date,
+            page_size=int(p.get("page_size", 50)),
+            upcoming=bool(p.get("upcoming", False)),
+        )
+
+    # Phase 15.02 call functions — 再融资（增发/配股）（东财 datacenter，实测核实）
+    def _astock_or_blank(ticker: str) -> str:
+        t = ticker.strip()
+        return t if (is_astock_code(t) and t != "000000") else ""
+
+    def _call_seo_detail(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_seo_detail(
+            ticker=_astock_or_blank(ticker),
+            page_size=int(p.get("page_size", 50)),
+        )
+
+    def _call_rights_issue(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_rights_issue(
+            ticker=_astock_or_blank(ticker),
+            page_size=int(p.get("page_size", 50)),
+        )
+
+    # Phase 15.02 call function — 估值分析（东财 datacenter，实测核实；个股级）
+    def _call_valuation_analysis(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_valuation_analysis(
+            ticker=_astock_or_blank(ticker),
+            page_size=int(p.get("page_size", 30)),
+        )
+
+    # Phase 15.02 call function — 高管持股变动（东财 datacenter，实测核实）
+    def _call_executive_hold(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_executive_hold(
+            ticker=_astock_or_blank(ticker),
+            page_size=int(p.get("page_size", 50)),
+        )
+
+    # Phase 16.01 call functions — 公司大事（东财 datacenter，实测核实）
+    def _call_major_contract(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_major_contract(
+            ticker=_astock_or_blank(ticker),
+            page_size=int(p.get("page_size", 50)),
+        )
+
+    def _call_mna_activity(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_mna_activity(
+            ticker=_astock_or_blank(ticker),
+            page_size=int(p.get("page_size", 50)),
+        )
+
+    # Phase 16.02 call functions — 委托理财（东财 datacenter，实测核实）
+    def _call_wealth_mgmt(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_wealth_mgmt(
+            ticker=_astock_or_blank(ticker),
+            page_size=int(p.get("page_size", 50)),
+        )
+
+    def _call_wealth_mgmt_stat(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_wealth_mgmt_stat(
+            year=str(p.get("year", "")),
+            page_size=int(p.get("page_size", 50)),
+        )
+
+    # Phase 16.02 call function — 预约披露（东财 datacenter，实测核实；个股级）
+    def _call_disclosure_appoint(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_disclosure_schedule(
+            ticker=_astock_or_blank(ticker),
+            curr_date=date,
+            page_size=int(p.get("page_size", 24)),
+        )
+
+    # Phase 16.03 call functions — 关联交易（东财 datacenter，实测核实）
+    def _call_related_trade(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_related_trade(
+            ticker=_astock_or_blank(ticker),
+            page_size=int(p.get("page_size", 50)),
+        )
+
+    # Phase 16.03 call function — 期权龙虎榜（东财 datacenter，实测核实；市场级）
+    def _call_option_billboard(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_option_billboard(
+            target=str(p.get("target", "159919")),
+            curr_date=date if is_astock_code(ticker.strip()) and ticker.strip() != "000000" else "",
+            top_n=int(p.get("top_n", 10)),
+        )
+
+    # Phase 16.04 call functions — 转融通（东财 datacenter，实测核实）
+    def _call_lending_detail(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_lending_detail(
+            ticker=_astock_or_blank(ticker),
+            page_size=int(p.get("page_size", 50)),
+        )
+
+    def _call_lending_monthly(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_lending_monthly(page_size=int(p.get("page_size", 12)))
+
+    def _call_lending_rate(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_lending_rate(page_size=int(p.get("page_size", 20)))
+
     # Phase 12.04 call function — 公司公告（东财 np-anotice，实测核实）
     # f_node/s_node 公告分类过滤：官方分类树见 stock_notices.py docstring
     def _call_stock_notices(ticker: str, date: str, p: dict[str, Any]) -> str:
@@ -2775,6 +6244,386 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
             page_size=int(p.get("page_size", 30)),
             f_node=int(p.get("f_node", 0)),
             s_node=int(p.get("s_node", 0)),
+        )
+
+    # Phase 17.01 call functions — 停复牌（东财 datacenter，实测核实；市场-日期型）
+    def _call_suspend_resume(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_suspend_resume(
+            curr_date=date,
+            page_size=int(p.get("page_size", 100)),
+        )
+
+    # Phase 17.01 call function — 公司证券投资（东财 datacenter，实测核实）
+    def _call_stock_investment(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_stock_investment(
+            ticker=_astock_or_blank(ticker),
+            report_date=str(p.get("report_date", "")),
+            page_size=int(p.get("page_size", 50)),
+        )
+
+    # Phase 17.04 call function — 业绩报表（东财 datacenter，实测核实）
+    def _call_earnings_report(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_earnings_report(
+            ticker=_astock_or_blank(ticker),
+            report_date=str(p.get("report_date", "")),
+            page_size=int(p.get("page_size", 50)),
+        )
+
+    # Phase 17.05 call function — 核心题材（东财 F10，实测核实；个股级必填）
+    def _call_core_themes(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_core_themes(ticker=_astock_or_blank(ticker))
+
+    # Phase 17.06 call functions — 涨停板行情（东财 push2ex 五池，实测核实；市场-日期型）
+    def _call_zt_pool(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_limit_pool("zt_pool", date=date, page_size=int(p.get("page_size", 500)))
+
+    def _call_dt_pool(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_limit_pool("dt_pool", date=date, page_size=int(p.get("page_size", 500)))
+
+    def _call_zb_pool(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_limit_pool("zb_pool", date=date, page_size=int(p.get("page_size", 500)))
+
+    def _call_qs_pool(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_limit_pool("qs_pool", date=date, page_size=int(p.get("page_size", 500)))
+
+    def _call_cx_pool(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_limit_pool("cx_pool", date=date, page_size=int(p.get("page_size", 500)))
+
+    # Phase 17.07 call function — 千股千评（东财 datacenter，实测核实；个股逐日 / 市场最新日）
+    def _call_stock_comment(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_stock_comment(
+            ticker=_astock_or_blank(ticker),
+            trade_date=date,
+            page_size=int(p.get("page_size", 100)),
+        )
+
+    # Phase 17.08 call function — 指数成分股（东财 datacenter，实测核实；指数 TYPE/名）
+    def _call_index_constituents(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_index_constituents(
+            index=p.get("index", ""),
+            page_size=int(p.get("page_size", 2000)),
+        )
+
+    # Phase 17.09 call function — 一致行动人（东财 datacenter，实测核实；个股逐期 / 报告期全市场）
+    def _call_concerted_action(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_concerted_action(
+            ticker=_astock_or_blank(ticker),
+            trade_date=date,
+            page_size=int(p.get("page_size", 500)),
+        )
+
+    # Phase 17.10 call function — 股东/高管增减持排名（东财 gdggcg 域，实测核实）
+    def _call_holder_change_rank(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_holder_change_rank(
+            kind=str(p.get("kind", "shareholder")),
+            direction=str(p.get("direction", "increase")),
+            period=str(p.get("period", "1")),
+            ticker=ticker if is_astock_code(ticker) else "",
+            page_size=int(p.get("page_size", 100)),
+        )
+
+    # Phase 17.11 call function — 沪深港通（东财 hsgt 域，实测核实）
+    def _call_hsgt_flow(ticker: str, date: str, p: dict[str, Any]) -> str:
+        view = str(p.get("view", "history")).strip() or "history"
+        if view == "top10":
+            return get_hsgt_top10(
+                channel=str(p.get("channel", "hgt")),
+                trade_date=date,
+                page_size=int(p.get("page_size", 10)),
+            )
+        if view == "netbuy":
+            return get_hsgt_north_netbuy(
+                period=str(p.get("period", "d")),
+                page_size=int(p.get("page_size", 60)),
+            )
+        return get_hsgt_deal_history(
+            channel=str(p.get("channel", "north")),
+            page_size=int(p.get("page_size", 60)),
+        )
+
+    # Phase 17.12 call function — 国家队 / 重要机构持股（东财 gjdcg 域，实测核实）
+    def _call_national_hold(ticker: str, date: str, p: dict[str, Any]) -> str:
+        view = str(p.get("view", "summary")).strip() or "summary"
+        # 报告期口径：仅显式传 trade_date（报告期 YYYY-MM-DD）才锚定，否则取最新报告期
+        trade_date = str(p.get("trade_date", "") or "").strip()
+        page_size = int(p.get("page_size", 100))
+        if view == "stocks":
+            return get_national_hold_stocks(
+                trade_date=trade_date, page_size=page_size
+            )
+        if view == "industry":
+            return get_national_hold_industry(
+                trade_date=trade_date, page_size=page_size
+            )
+        if view == "orgs":
+            return get_national_hold_orgs(trade_date=trade_date, page_size=page_size)
+        return get_national_hold_summary()
+
+    # Phase 17.13/17.14 call function — 沪深港通持股（东财 hsgtcg 域，实测核实）
+    def _call_hsgt_hold(ticker: str, date: str, p: dict[str, Any]) -> str:
+        view = str(p.get("view", "board")).strip() or "board"
+        trade_date = str(p.get("trade_date", "") or "").strip()
+        page_size = int(p.get("page_size", 100))
+        if view == "south":
+            return get_hsgt_hold_south(
+                channel=str(p.get("channel", "002")),
+                trade_date=trade_date,
+                page_size=page_size,
+            )
+        if view == "north":
+            return get_hsgt_hold_north(
+                channel=str(p.get("channel", "hgt")),
+                trade_date=trade_date,
+                page_size=page_size,
+            )
+        if view == "org":
+            return get_hsgt_hold_org(
+                channel=str(p.get("channel", "north")),
+                trade_date=trade_date,
+                page_size=page_size,
+            )
+        return get_hsgt_board_rank(
+            board_type=str(p.get("board_type", "industry")),
+            page_size=page_size,
+        )
+
+    # Phase 17.15 call function — 机构持仓股（东财 zlsj 域，实测核实）
+    def _call_inst_hold_rank(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_inst_hold_rank(
+            org_type=str(p.get("org_type", "fund")),
+            report_date=str(p.get("report_date", "") or "").strip(),
+            page_size=int(p.get("page_size", 100)),
+        )
+
+    # Phase 17.16 call function — 限售解禁（东财 xsjj 域，实测核实）
+    def _call_share_lift(ticker: str, date: str, p: dict[str, Any]) -> str:
+        view = str(p.get("view", "detail")).strip() or "detail"
+        page_size = int(p.get("page_size", 100))
+        if view == "calendar":
+            return get_share_lift_calendar(
+                period=str(p.get("period", "day")),
+                market=str(p.get("market", "all")),
+                start_date=str(p.get("start_date", "") or "").strip(),
+                end_date=str(p.get("end_date", "") or "").strip(),
+                page_size=page_size,
+            )
+        if view == "summary":
+            return get_share_lift_summary(cycle=str(p.get("cycle", "month")))
+        return get_share_lift_detail(
+            start_date=str(p.get("start_date", "") or "").strip(),
+            end_date=str(p.get("end_date", "") or "").strip(),
+            code=str(p.get("code", "") or "").strip(),
+            market=str(p.get("market", "") or "").strip(),
+            page_size=page_size,
+        )
+
+    # Phase 17.17 call function — 股东户数排行（东财 gdhs 域，实测核实）
+    def _call_holder_num_rank(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_holder_num_rank(
+            order=str(p.get("order", "concentrate")),
+            report_date=str(p.get("report_date", "") or "").strip(),
+            page_size=int(p.get("page_size", 100)),
+        )
+
+    # Phase 17.19 call functions — 宏观·银行货币（东财 cjsj 域，实测核实）
+    def _call_macro_rrr(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_rrr(limit=int(p.get("limit", 40)))
+
+    def _call_macro_credit(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_credit(limit=int(p.get("limit", 36)))
+
+    # Phase 17.21 call function — 货币供应量 M2/M1/M0（东财 cjsj 域，实测核实）
+    def _call_macro_supply(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_supply(limit=int(p.get("limit", 36)))
+
+    # Phase 17.22 call functions — 宏观·增长与需求（东财 cjsj 域，实测核实）
+    def _call_macro_retail(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_retail(limit=int(p.get("limit", 36)))
+
+    def _call_macro_industrial(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_industrial(limit=int(p.get("limit", 36)))
+
+    def _call_macro_investment(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_investment(limit=int(p.get("limit", 36)))
+
+    # Phase 17.23 call functions — 宏观·对外经济（东财 cjsj 域，实测核实）
+    def _call_macro_customs(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_customs(limit=int(p.get("limit", 36)))
+
+    def _call_macro_reserves(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_reserves(limit=int(p.get("limit", 36)))
+
+    # Phase 17.24 call functions — 宏观·财政收支（东财 cjsj 域，实测核实）
+    def _call_macro_fiscal_income(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_fiscal_income(limit=int(p.get("limit", 36)))
+
+    def _call_macro_tax(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_tax(limit=int(p.get("limit", 24)))
+
+    # Phase 17.25 call functions — 宏观·景气与价格指数（东财 cjsj 域，实测核实）
+    def _call_macro_boom_index(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_boom_index(limit=int(p.get("limit", 24)))
+
+    def _call_macro_consumer_confidence(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_consumer_confidence(limit=int(p.get("limit", 36)))
+
+    def _call_macro_goods_index(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_goods_index(limit=int(p.get("limit", 36)))
+
+    # Phase 17.26 call functions — 宏观·货币补充与外商直接投资（东财 cjsj 域，实测核实）
+    def _call_macro_forex_deposit(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_forex_deposit(limit=int(p.get("limit", 36)))
+
+    def _call_macro_forex_loan(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_forex_loan(limit=int(p.get("limit", 36)))
+
+    def _call_macro_fdi(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_fdi(limit=int(p.get("limit", 20)))
+
+    # Phase 17.27 call function — 宏观·房价指数（东财 cjsj 域，实测核实）
+    def _call_macro_house_price(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_house_price(
+            month=str(p.get("month") or ""), limit=int(p.get("limit", 70))
+        )
+
+    # Phase 17.28 call functions — 宏观·利率与国债收益率（东财 cjsj 域，实测核实）
+    def _call_macro_lpr(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_lpr(limit=int(p.get("limit", 36)))
+
+    def _call_macro_treasury_yield(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_treasury_yield(limit=int(p.get("limit", 60)))
+
+    # Phase 17.29 call functions — 资金流向历史（东财 push2his，实测核实）
+    def _call_stock_fund_flow_hist(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_stock_fund_flow_hist(ticker, days=int(p.get("days", 60)))
+
+    def _call_market_fund_flow_hist(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_market_fund_flow_hist(days=int(p.get("days", 60)))
+
+    # Phase 17.40 call function — 板块资金流历史（东财 push2his fflow secid=90.BKxxxx）
+    def _call_board_fund_flow_hist(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_board_fund_flow_hist(
+            board=str(p.get("board") or "半导体"),
+            kind=str(p.get("kind") or "industry"),
+            days=int(p.get("days", 60)),
+        )
+
+    # Phase 17.30 call functions — 成品油价格（东财 cjsj 域，实测核实）
+    def _call_macro_oil_price(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_oil_price(
+            date=str(p.get("date") or ""), limit=int(p.get("limit", 40))
+        )
+
+    def _call_macro_oil_adjust(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_oil_adjust(limit=int(p.get("limit", 36)))
+
+    # Phase 17.31 call functions — 龙虎榜·机构与个股统计（东财 lhb 域，实测核实）
+    def _call_lhb_org_daily(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_lhb_org_daily(
+            date=str(p.get("date") or ""), limit=int(p.get("limit", 200))
+        )
+
+    def _call_lhb_org_seat(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_lhb_org_seat(
+            cycle=str(p.get("cycle") or "04"), limit=int(p.get("limit", 200))
+        )
+
+    def _call_lhb_stock_statistic(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_lhb_stock_statistic(
+            cycle=str(p.get("cycle") or "04"), limit=int(p.get("limit", 200))
+        )
+
+    # Phase 17.34 call functions — 龙虎榜·营业部统计（东财 lhb 域营业部维度，实测核实）
+    def _call_lhb_seat_daily(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_lhb_seat_daily(
+            date=str(p.get("date") or ""), limit=int(p.get("limit", 200))
+        )
+
+    def _call_lhb_seat_statistic(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_lhb_seat_statistic(
+            cycle=str(p.get("cycle") or "04"), limit=int(p.get("limit", 200))
+        )
+
+    def _call_lhb_seat_return(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_lhb_seat_return(
+            cycle=str(p.get("cycle") or "04"), limit=int(p.get("limit", 200))
+        )
+
+    # Phase 17.34 call function — 个股融资融券历史（东财 rzrq 域个股维度，实测核实）
+    def _call_margin_stock_hist(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_margin_stock_hist(
+            ticker, limit=int(p.get("limit", 60))
+        )
+
+    # Phase 17.34 call function — 宏观·PPI（东财 cjsj 域，实测核实）
+    def _call_macro_ppi(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_macro_ppi(limit=int(p.get("limit", 36)))
+
+    # Phase 17.35 call functions — 融资融券·板块区间明细（东财 rzrq 域，实测核实）
+    def _call_margin_board_interval(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_margin_board_interval(
+            interval_type=str(p.get("interval_type") or "3日"),
+            board_type=str(p.get("board_type") or "行业"),
+            limit=int(p.get("page_size", 100)),
+        )
+
+    # Phase 17.35 call function — 全国股票交易统计月度（东财 cjsj 域，实测核实）
+    def _call_stock_trade_statistic(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_stock_trade_statistic(limit=int(p.get("limit", 24)))
+
+    # Phase 17.35 call function — 个股资金流排名（东财 push2 clist，实测核实）
+    def _call_stock_fund_flow_rank(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_stock_fund_flow_rank(
+            sort=str(p.get("sort") or "main"),
+            order=str(p.get("order") or "desc"),
+            page_size=int(p.get("page_size", 100)),
+        )
+
+    # Phase 17.36 call functions — 融资融券·市场历史（东财 rzrq 域，实测核实）
+    def _call_margin_market_hist(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_margin_market_hist(
+            market=str(p.get("market") or "sh"), limit=int(p.get("limit", 60))
+        )
+
+    # Phase 17.36 call functions — 股东/高管增减持·市场概况（东财 gdggcg 域，实测核实）
+    def _call_holder_change_summary(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_holder_change_summary(
+            kind=str(p.get("kind") or "shareholder"),
+            period=str(p.get("period") or "day"),
+            limit=int(p.get("limit", 60)),
+        )
+
+    # Phase 17.37 call function — 十大股东（东财 F10，实测核实）
+    def _call_top_holders(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_top_holders(
+            ticker,
+            end_date=str(p.get("end_date") or ""),
+            limit=int(p.get("limit", 40)),
+        )
+
+    # Phase 17.68 call function — 大笔成交复盘（腾讯 T-1 分笔，实测核实）
+    def _call_tick_big_trades(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_tick_big_trades(
+            ticker,
+            threshold=float(p.get("threshold", 2_000_000)),
+            pages=int(p.get("pages", 3)),
+        )
+
+    # Phase 17.18 call function — 打新收益率（东财 RPTA_APP_IPOAPPLY，实测核实）
+    def _call_ipo_yield(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_ipo_yield(
+            order=str(p.get("order", "date")),
+            start_date=str(p.get("start_date", "") or "").strip(),
+            end_date=str(p.get("end_date", "") or "").strip(),
+            page_size=int(p.get("page_size", 100)),
+        )
+
+    # Phase 17.20 call function — 机构调研明细（东财 RPT_ORG_SURVEY，实测核实）
+    def _call_org_survey(ticker: str, date: str, p: dict[str, Any]) -> str:
+        return get_org_survey(
+            start_date=str(p.get("start_date", "") or "").strip(),
+            end_date=str(p.get("end_date", "") or "").strip(),
+            page_size=int(p.get("page_size", 100)),
         )
 
     # Phase 12.05 call function — 研报流（东财 reportapi，实测核实）
@@ -2961,18 +6810,46 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
         return "\n".join(lines)
 
     def _call_macro_overview(ticker: str, date: str, p: dict[str, Any]) -> str:
+        """宏观总览（Phase 15.03 结构化改版）— 四项最新读数速览表.
+
+        GDP 累计值/同比取自 ``get_macro_gdp`` 首行（最新报告期）；CPI 取
+        ``monthly`` 按日期最大的一条（akshare 返回升序）；PMI 取企业景气指数
+        按季度最大的一条。明细时序由宏观 Tab 的 macro_gdp/cpi/pmi 面板展示。
+        """
         data = get_macro_overview()
-        if not data:
-            return "暂无宏观数据"
-        lines = ["# 宏观分析\n"]
-        gdp = data.get("gdp", {})
-        if gdp.get("trend"):
-            lines.append("## GDP 趋势\n")
-            lines.append("| 季度 | GDP(亿元) | 第一产业 | 第二产业 | 第三产业 |")
-            lines.append("|-----|---------|---------|---------|--------|")
-            for q in gdp["trend"][:10]:
-                lines.append(f"| {q.get('quarter','')} | {q.get('gdp',0):.0f} | {q.get('primary',0):.0f} | {q.get('secondary',0):.0f} | {q.get('tertiary',0):.0f} |")
-        return "\n".join(lines)
+        rows: list[tuple[str, str, str]] = []
+        gdp = data.get("gdp", {}) if data else {}
+        trend = gdp.get("trend") or []
+        growth = gdp.get("growth") or []
+        cpi_monthly = (data.get("cpi", {}) or {}).get("monthly") or []
+        pmi_data = (data.get("pmi", {}) or {}).get("data") or []
+        if trend:
+            q0 = trend[0]
+            val = _num(str(q0.get("gdp", 0)))
+            rows.append(("GDP累计(亿元)", f"{val:.0f}" if val is not None else "-", str(q0.get("quarter", "-"))))
+        if growth:
+            g0 = growth[0]
+            val = _num(str(g0.get("gdp_growth", 0)))
+            rows.append(("GDP同比%", f"{val:.2f}" if val is not None else "-", str(g0.get("quarter", "-"))))
+        if cpi_monthly:
+            latest = max(cpi_monthly, key=lambda r: str(r.get("日期", "")))
+            val = _num(str(latest.get("今值", "")))
+            rows.append(("CPI最新读数%", f"{val:.2f}" if val is not None else "-", str(latest.get("日期", "-"))[:10]))
+        if pmi_data:
+            latest = max(pmi_data, key=lambda r: str(r.get("季度", "")))
+            val = _num(str(latest.get("企业景气指数-指数", "")))
+            rows.append(("企业景气指数", f"{val:.1f}" if val is not None else "-", str(latest.get("季度", "-"))))
+        if not rows:
+            return "# 宏观总览 | 暂无数据\n\n⚠️ 宏观数据源均不可用。"
+        body = "\n".join(f"{m} | {v} | {q}" for m, v, q in rows)
+        return "\n".join([
+            "# 宏观总览",
+            "# Source: akshare macro_china_gdp / cpi_monthly / enterprise_boom_index",
+            f"# Retrieved: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            "",
+            "指标 | 最新值 | 期间",
+            body,
+        ])
 
     def _call_macro_gdp(ticker: str, date: str, p: dict[str, Any]) -> str:
         data = get_macro_gdp()
@@ -3020,49 +6897,75 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
         return "\n".join(lines)
 
     def _call_stock_info_panel(ticker: str, date: str, p: dict[str, Any]) -> str:
+        """个股信息聚合面板（Phase 15.03 结构化改版）— 四节管道表.
+
+        财务摘要 / 股东变动（同花顺）/ 基金持仓 / 分红，供
+        ``_parse_stock_info_panel`` 按节解析。
+        """
         data = get_stock_info_panel(code=ticker)
         if not data:
-            return "暂无个股信息数据"
-        lines = ["# 个股信息面板", ""]
-        fin = data.get("financial", {})
-        if fin:
-            lines.append("## 财务摘要")
-            lines.append("")
-            rev = fin.get("revenue", {})
-            if rev:
-                yoy = f" 同比{rev['yoy']:+.1f}%" if rev.get("yoy") else ""
-                lines.append(f"- 营业总收入：{rev['value']:.2f}亿{yoy}")
-            np_ = fin.get("net_profit", {})
-            if np_:
-                yoy = f" 同比{np_['yoy']:+.1f}%" if np_.get("yoy") else ""
-                lines.append(f"- 归母净利润：{np_['value']:.2f}亿{yoy}")
-            nr = fin.get("non_recurring", {})
-            if nr:
-                lines.append(f"- 扣非净利润：{nr['value']:.2f}亿")
-            cash = fin.get("cash", {})
-            if cash:
-                lines.append(f"- 货币资金：{cash['value']:.2f}亿")
-        sh = data.get("shareholder", {})
-        if sh.get("shareholders"):
-            lines.append("")
-            lines.append("## 股东变动")
-            lines.append("")
-            for s in sh["shareholders"][:5]:
-                lines.append(f"- {s['name']} {s['change']} ({s['method']})")
-        fund = data.get("fund", {})
-        if fund.get("funds"):
-            lines.append("")
-            lines.append(f"## 基金持仓 ({fund['total_funds']}家)")
-            lines.append("")
-            for f_item in fund["funds"][:5]:
-                lines.append(f"- {f_item['name']} 持股{f_item['pct']:.2f}% 市值{f_item['value']/1e8:.2f}亿")
-        div = data.get("dividend", {})
-        if div.get("dividends"):
-            lines.append("")
-            lines.append("## 分红")
-            lines.append("")
-            for d in div["dividends"][:3]:
-                lines.append(f"- {d['date']} 派息{d['dividend']}元 {d['status']}")
+            return "# 个股信息面板 | 暂无数据"
+        lines = [
+            "# 个股信息面板",
+            "# Source: akshare stock_financial_abstract / shareholder_change_ths / …",
+            f"# Retrieved: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            "",
+        ]
+        fin = data.get("financial", {}) or {}
+        fin_rows: list[str] = []
+        for label, block in (
+            ("营业总收入", fin.get("revenue", {}) or {}),
+            ("归母净利润", fin.get("net_profit", {}) or {}),
+            ("扣非净利润", fin.get("non_recurring", {}) or {}),
+            ("货币资金", fin.get("cash", {}) or {}),
+        ):
+            if not block or block.get("value") is None:
+                continue
+            val = _num(str(block.get("value")))
+            yoy = _num(str(block.get("yoy"))) if block.get("yoy") is not None else None
+            val_s = f"{val:.2f}" if val is not None else "-"
+            yoy_s = f"{yoy:.2f}" if yoy is not None else "-"
+            fin_rows.append(f"{label} | {val_s} | {yoy_s}")
+        if fin_rows:
+            lines += ["## 财务摘要", "指标 | 数值(亿) | 同比%", *fin_rows, ""]
+        sh = data.get("shareholder", {}) or {}
+        sh_rows = []
+        for s in (sh.get("shareholders") or [])[:5]:
+            sh_rows.append(" | ".join([
+                str(s.get("name", "-") or "-"),
+                str(s.get("change", "-") or "-"),
+                str(s.get("avg_price", "-") or "-"),
+                str(s.get("remaining", "-") or "-"),
+                str(s.get("period", "-") or "-"),
+                str(s.get("method", "-") or "-"),
+            ]))
+        if sh_rows:
+            lines += ["## 股东变动", "股东 | 变动数量 | 交易均价 | 剩余股份 | 变动期间 | 变动途径", *sh_rows, ""]
+        fund = data.get("fund", {}) or {}
+        fund_rows = []
+        for f_item in (fund.get("funds") or [])[:10]:
+            pct = _num(str(f_item.get("pct", "")))
+            val = _num(str(f_item.get("value", "")))
+            fund_rows.append(" | ".join([
+                str(f_item.get("name", "-") or "-"),
+                f"{pct:.2f}" if pct is not None else "-",
+                f"{val / 1e8:.2f}" if val is not None else "-",
+            ]))
+        if fund_rows:
+            lines += ["## 基金持仓", "基金 | 持股% | 市值(亿)", *fund_rows, ""]
+        div = data.get("dividend", {}) or {}
+        div_rows = []
+        for d in (div.get("dividends") or [])[:5]:
+            dv = _num(str(d.get("dividend", "")))
+            div_rows.append(" | ".join([
+                str(d.get("date", "-") or "-"),
+                f"{dv:.3f}" if dv is not None else "-",
+                str(d.get("status", "-") or "-"),
+            ]))
+        if div_rows:
+            lines += ["## 分红", "日期 | 派息(元) | 状态", *div_rows, ""]
+        if not (fin_rows or sh_rows or fund_rows or div_rows):
+            return f"# 个股信息面板 | {ticker} | 暂无数据\n\n⚠️ 各数据源均不可用。"
         return "\n".join(lines)
 
     def _make_financial(fn: Callable[..., str]) -> Callable[[str, str, dict[str, Any]], str]:
@@ -3098,7 +7001,7 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
         "ipo_listing": {"call": _call_ipo_list, "parse": _parse_ipo_listing},
         "margin_detail": {"call": _call_margin_detail, "parse": _parse_margin_detail},
         "margin_market_stat": {"call": _call_margin_stat, "parse": _parse_margin_market_stat},
-        "margin_industry": {"call": _call_margin_industry, "parse": _passthrough_parser},
+        "margin_industry": {"call": _call_margin_industry, "parse": _parse_margin_industry},
         "investment_calendar": {"call": _call_investment_calendar, "parse": _parse_investment_calendar},
         "seat_activity": {"call": _call_seat_activity, "parse": _parse_seat_activity},
         "stock_activity": {"call": _call_stock_activity, "parse": _parse_stock_activity},
@@ -3128,11 +7031,175 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
         "buyback": {"call": _call_buyback, "parse": _parse_buyback},
         # Phase 12.06: 可转债列表（东财 datacenter，实测核实）
         "convert_bond_list": {"call": _call_convert_bond_list, "parse": _parse_convert_bond_list, "cache_ttl": 3600},
+        # Phase 15.01: 商誉（东财 datacenter 特色数据；季报级 → 24h）
+        "goodwill_market": {"call": _call_goodwill_market, "parse": _parse_goodwill_market, "cache_ttl": 86400},
+        "goodwill_industry": {"call": _call_goodwill_industry, "parse": _parse_goodwill_industry, "cache_ttl": 86400},
+        "goodwill_stock": {"call": _call_goodwill_stock, "parse": _parse_goodwill_stock, "cache_ttl": 86400},
+        "goodwill_predict": {"call": _call_goodwill_predict, "parse": _parse_goodwill_predict, "cache_ttl": 86400},
+        # Phase 15.01: 股东大会（东财 datacenter；公告级 → 默认 TTL）
+        "shareholder_meeting": {"call": _call_shareholder_meeting, "parse": _parse_shareholder_meeting},
+        # Phase 15.02: 再融资（增发/配股）（东财 datacenter；发行级 → 默认 TTL）
+        "seo_detail": {"call": _call_seo_detail, "parse": _parse_seo_detail},
+        "rights_issue": {"call": _call_rights_issue, "parse": _parse_rights_issue},
+        # Phase 15.02: 估值分析（东财 datacenter；日频 → 6h）
+        "valuation_analysis": {"call": _call_valuation_analysis, "parse": _parse_valuation_analysis, "cache_ttl": 21600},
+        # Phase 15.02: 高管持股变动（东财 datacenter；公告级 → 默认 TTL）
+        "executive_hold": {"call": _call_executive_hold, "parse": _parse_executive_hold},
+        # Phase 16.01: 公司大事（重大合同/并购重组）（东财 datacenter；公告级 → 默认 TTL）
+        "major_contract": {"call": _call_major_contract, "parse": _parse_major_contract},
+        "mna_activity": {"call": _call_mna_activity, "parse": _parse_mna_activity},
+        # Phase 16.02: 委托理财（东财 datacenter；公告级 → 默认 TTL；统计 → 24h）
+        "wealth_mgmt": {"call": _call_wealth_mgmt, "parse": _parse_wealth_mgmt},
+        "wealth_mgmt_stat": {"call": _call_wealth_mgmt_stat, "parse": _parse_wealth_mgmt_stat, "cache_ttl": 86400},
+        # Phase 16.02: 预约披露（东财 datacenter；日频 → 6h）
+        "disclosure_appoint": {"call": _call_disclosure_appoint, "parse": _parse_disclosure_appoint, "cache_ttl": 21600},
+        # Phase 16.03: 关联交易（东财 datacenter；公告级 → 默认 TTL）
+        "related_trade": {"call": _call_related_trade, "parse": _parse_related_trade},
+        # Phase 16.03: 期权龙虎榜（东财 datacenter；日频 → 默认 TTL）
+        "option_billboard": {"call": _call_option_billboard, "parse": _parse_option_billboard},
+        # Phase 16.04: 转融通（东财 datacenter；明细为 2024-09-30 冻结历史 → 24h，
+        # 月度统计月频 → 24h，费率日频 → 6h）
+        "lending_detail": {"call": _call_lending_detail, "parse": _parse_lending_detail, "cache_ttl": 86400},
+        "lending_monthly": {"call": _call_lending_monthly, "parse": _parse_lending_monthly, "cache_ttl": 86400},
+        "lending_rate": {"call": _call_lending_rate, "parse": _parse_lending_rate, "cache_ttl": 21600},
+        # Phase 17.01: 停复牌（东财 datacenter；市场-日期型 → 默认 TTL）
+        "suspend_resume": {"call": _call_suspend_resume, "parse": _parse_suspend_resume},
+        # Phase 17.01: 公司证券投资（东财 datacenter；报告期 → 24h）
+        "stock_investment": {"call": _call_stock_investment, "parse": _parse_stock_investment, "cache_ttl": 86400},
+        # Phase 17.04: 业绩报表（东财 datacenter；季报级 → 24h）
+        "earnings_report": {"call": _call_earnings_report, "parse": _parse_earnings_report, "cache_ttl": 86400},
+        # Phase 17.05: 核心题材（东财 F10；低频 → 24h）
+        "core_themes": {"call": _call_core_themes, "parse": _parse_core_themes, "cache_ttl": 86400},
+        # Phase 17.06: 涨停板行情五池（东财 push2ex；日频 → 默认 TTL）
+        "zt_pool": {"call": _call_zt_pool, "parse": _parse_limit_pool},
+        "dt_pool": {"call": _call_dt_pool, "parse": _parse_limit_pool},
+        "zb_pool": {"call": _call_zb_pool, "parse": _parse_limit_pool},
+        "qs_pool": {"call": _call_qs_pool, "parse": _parse_limit_pool},
+        "cx_pool": {"call": _call_cx_pool, "parse": _parse_limit_pool},
+        # Phase 17.07: 千股千评（东财 datacenter；日频 → 默认 TTL）
+        "stock_comment": {"call": _call_stock_comment, "parse": _parse_stock_comment},
+        # Phase 17.08: 指数成分股（东财 datacenter；日频快照 → 默认 TTL）
+        "index_constituents": {
+            "call": _call_index_constituents,
+            "parse": _parse_index_constituents,
+        },
+        # Phase 17.09: 一致行动人（东财 datacenter；报告期频 → 默认 TTL）
+        "concerted_action": {
+            "call": _call_concerted_action,
+            "parse": _parse_concerted_action,
+        },
+        # Phase 17.10: 股东/高管增减持排名（东财 gdggcg 域；快照日频 → 默认 TTL）
+        "holder_change_rank": {
+            "call": _call_holder_change_rank,
+            "parse": _parse_holder_change_rank,
+        },
+        # Phase 17.11: 沪深港通（东财 hsgt 域；日频/报告期 → 默认 TTL）
+        "hsgt_flow": {
+            "call": _call_hsgt_flow,
+            "parse": _parse_hsgt_flow,
+        },
+        # Phase 17.12: 国家队 / 重要机构持股（东财 gjdcg 域；报告期 → 默认 TTL）
+        "national_hold": {
+            "call": _call_national_hold,
+            "parse": _parse_national_hold,
+        },
+        # Phase 17.13: 沪深港通持股（东财 hsgtcg 域；报告期/日频 → 默认 TTL）
+        "hsgt_hold": {
+            "call": _call_hsgt_hold,
+            "parse": _parse_hsgt_hold,
+        },
+        # Phase 17.15: 机构持仓股（东财 zlsj 域；季报级 → 24h）
+        "inst_hold_rank": {
+            "call": _call_inst_hold_rank,
+            "parse": _parse_inst_hold_rank,
+            "cache_ttl": 86400,
+        },
+        # Phase 17.16: 限售解禁（东财 xsjj 域；解禁日历日频 → 默认 TTL）
+        "share_lift": {
+            "call": _call_share_lift,
+            "parse": _parse_share_lift,
+        },
+        # Phase 17.17: 股东户数排行（东财 gdhs 域；报告期快照 → 24h）
+        "holder_num_rank": {
+            "call": _call_holder_num_rank,
+            "parse": _parse_holder_num_rank,
+            "cache_ttl": 86400,
+        },
+        # Phase 17.18: 打新收益率（东财 RPTA_APP_IPOAPPLY；上市日频 → 默认 TTL）
+        "ipo_yield": {
+            "call": _call_ipo_yield,
+            "parse": _parse_ipo_yield,
+        },
+        # Phase 17.19: 宏观·银行货币（东财 cjsj 域；RRR 事件驱动 / 信贷月频 → 24h）
+        "macro_rrr": {"call": _call_macro_rrr, "parse": _parse_macro_rrr, "cache_ttl": 86400},
+        "macro_credit": {"call": _call_macro_credit, "parse": _parse_macro_credit, "cache_ttl": 86400},
+        # Phase 17.20: 机构调研明细（东财 RPT_ORG_SURVEY；公告日频 → 24h）
+        "org_survey": {"call": _call_org_survey, "parse": _parse_org_survey, "cache_ttl": 86400},
+        # Phase 17.21: 货币供应量 M2/M1/M0（东财 cjsj 域；月频 → 24h）
+        "macro_supply": {"call": _call_macro_supply, "parse": _parse_macro_supply, "cache_ttl": 86400},
+        # Phase 17.22: 宏观·增长与需求（东财 cjsj 域；月频 → 24h）
+        "macro_retail": {"call": _call_macro_retail, "parse": _parse_macro_retail, "cache_ttl": 86400},
+        "macro_industrial": {"call": _call_macro_industrial, "parse": _parse_macro_industrial, "cache_ttl": 86400},
+        "macro_investment": {"call": _call_macro_investment, "parse": _parse_macro_investment, "cache_ttl": 86400},
+        # Phase 17.23: 宏观·对外经济（东财 cjsj 域；月频 → 24h）
+        "macro_customs": {"call": _call_macro_customs, "parse": _parse_macro_customs, "cache_ttl": 86400},
+        "macro_reserves": {"call": _call_macro_reserves, "parse": _parse_macro_reserves, "cache_ttl": 86400},
+        # Phase 17.24: 宏观·财政收支（东财 cjsj 域；财政月频 / 税收季频 → 24h）
+        "macro_fiscal_income": {"call": _call_macro_fiscal_income, "parse": _parse_macro_fiscal_income, "cache_ttl": 86400},
+        "macro_tax": {"call": _call_macro_tax, "parse": _parse_macro_tax, "cache_ttl": 86400},
+        # Phase 17.25: 宏观·景气与价格指数（东财 cjsj 域；季/月频 → 24h）
+        "macro_boom_index": {"call": _call_macro_boom_index, "parse": _parse_macro_boom_index, "cache_ttl": 86400},
+        "macro_consumer_confidence": {"call": _call_macro_consumer_confidence, "parse": _parse_macro_consumer_confidence, "cache_ttl": 86400},
+        "macro_goods_index": {"call": _call_macro_goods_index, "parse": _parse_macro_goods_index, "cache_ttl": 86400},
+        # Phase 17.26: 宏观·货币补充与外商直接投资（东财 cjsj 域；月/年频 → 24h）
+        "macro_forex_deposit": {"call": _call_macro_forex_deposit, "parse": _parse_macro_forex_deposit, "cache_ttl": 86400},
+        "macro_forex_loan": {"call": _call_macro_forex_loan, "parse": _parse_macro_forex_loan, "cache_ttl": 86400},
+        "macro_fdi": {"call": _call_macro_fdi, "parse": _parse_macro_fdi, "cache_ttl": 86400},
+        # Phase 17.27: 宏观·房价指数（东财 cjsj 域；月频 → 24h）
+        "macro_house_price": {"call": _call_macro_house_price, "parse": _parse_macro_house_price, "cache_ttl": 86400},
+        # Phase 17.28: 宏观·利率与国债收益率（东财 cjsj 域；LPR 月频/收益率日频 → 24h）
+        "macro_lpr": {"call": _call_macro_lpr, "parse": _parse_macro_lpr, "cache_ttl": 86400},
+        "macro_treasury_yield": {"call": _call_macro_treasury_yield, "parse": _parse_macro_treasury_yield, "cache_ttl": 86400},
+        # Phase 17.29: 资金流向历史（东财 push2his fflow daykline；日频 → 默认 TTL）
+        "stock_fund_flow_hist": {"call": _call_stock_fund_flow_hist, "parse": _parse_stock_fund_flow_hist},
+        "market_fund_flow_hist": {"call": _call_market_fund_flow_hist, "parse": _parse_market_fund_flow_hist},
+        # Phase 17.40: 板块资金流历史（东财 push2his fflow secid=90.BKxxxx；日频 → 默认 TTL）
+        "board_fund_flow_hist": {"call": _call_board_fund_flow_hist, "parse": _parse_board_fund_flow_hist},
+        # Phase 17.30: 成品油价格（东财 cjsj 域；调价周期约 10 日 → 24h）
+        "macro_oil_price": {"call": _call_macro_oil_price, "parse": _parse_macro_oil_price, "cache_ttl": 86400},
+        "macro_oil_adjust": {"call": _call_macro_oil_adjust, "parse": _parse_macro_oil_adjust, "cache_ttl": 86400},
+        # Phase 17.31: 龙虎榜·机构与个股统计（东财 lhb 域；榜单日频/周期统计 → 24h）
+        "lhb_org_daily": {"call": _call_lhb_org_daily, "parse": _parse_lhb_org_daily, "cache_ttl": 86400},
+        "lhb_org_seat": {"call": _call_lhb_org_seat, "parse": _parse_lhb_org_seat, "cache_ttl": 86400},
+        "lhb_stock_statistic": {"call": _call_lhb_stock_statistic, "parse": _parse_lhb_stock_statistic, "cache_ttl": 86400},
+        # Phase 17.34: 龙虎榜·营业部统计（东财 lhb 域营业部维度；榜单日频/周期统计 → 24h）
+        "lhb_seat_daily": {"call": _call_lhb_seat_daily, "parse": _parse_lhb_seat_daily, "cache_ttl": 86400},
+        "lhb_seat_statistic": {"call": _call_lhb_seat_statistic, "parse": _parse_lhb_seat_statistic, "cache_ttl": 86400},
+        "lhb_seat_return": {"call": _call_lhb_seat_return, "parse": _parse_lhb_seat_return, "cache_ttl": 86400},
+        # Phase 17.34: 个股融资融券历史（东财 rzrq 域个股维度；日频 → 默认 TTL）
+        "margin_stock_hist": {"call": _call_margin_stock_hist, "parse": _parse_margin_stock_hist},
+        # Phase 17.34: 宏观·PPI（东财 cjsj 域；月频 → 24h）
+        "macro_ppi": {"call": _call_macro_ppi, "parse": _parse_macro_ppi, "cache_ttl": 86400},
+        # Phase 17.35: 融资融券·板块区间明细（东财 rzrq 域；区间日频 → 24h）
+        "margin_board_interval": {"call": _call_margin_board_interval, "parse": _parse_margin_board_interval, "cache_ttl": 86400},
+        # Phase 17.35: 全国股票交易统计月度（东财 cjsj 域；月频 → 24h）
+        "stock_trade_statistic": {"call": _call_stock_trade_statistic, "parse": _parse_stock_trade_statistic, "cache_ttl": 86400},
+        # Phase 17.35: 个股资金流排名（东财 push2 clist；实时 → 默认 TTL）
+        "stock_fund_flow_rank": {"call": _call_stock_fund_flow_rank, "parse": _parse_stock_fund_flow_rank},
+        # Phase 17.36: 融资融券·市场历史（东财 rzrq 域；日频 → 24h）
+        "margin_market_hist": {"call": _call_margin_market_hist, "parse": _parse_margin_market_hist, "cache_ttl": 86400},
+        # Phase 17.36: 股东/高管增减持·市场概况（东财 gdggcg 域；日/月/季频 → 24h）
+        "holder_change_summary": {"call": _call_holder_change_summary, "parse": _parse_holder_change_summary, "cache_ttl": 86400},
+        # Phase 17.37: 十大股东（东财 F10；报告期频 → 24h）
+        "top_holders": {"call": _call_top_holders, "parse": _parse_top_holders, "cache_ttl": 86400},
+        # Phase 17.68: 大笔成交复盘（腾讯 T-1 分笔；日频 → 默认 TTL）
+        "tick_big_trades": {"call": _call_tick_big_trades, "parse": _parse_tick_big_trades},
         # Phase 12.04: 公司公告（东财 np-anotice，实测核实；及时性 → 默认 TTL）
         "stock_notices": {"call": _call_stock_notices, "parse": _parse_stock_notices},
         # Phase 12.05: 研报流（东财 reportapi，实测核实；券商观点 → 默认 TTL）
         "research_reports": {"call": _call_research_reports, "parse": _parse_research_reports},
-        "insider_change_chart": {"call": _call_insider_chart, "parse": _passthrough_parser},
+        # Phase 15.03 收口：三个孤儿 feature 转结构化（passthrough 5 → 2）
+        "insider_change_chart": {"call": _call_insider_chart, "parse": _parse_insider_chart},
         # TongDaXin reference data (market-wide)
         "survey_interaction": {"call": _call_survey_interaction, "parse": _parse_survey_interaction},
         "company_name_changes": {"call": _call_company_name_changes, "parse": _parse_company_name_changes},
@@ -3157,8 +7224,9 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
         "macro_gdp": {"call": _call_macro_gdp, "parse": _parse_macro_gdp},
         "macro_cpi": {"call": _call_macro_cpi, "parse": _parse_macro_cpi},
         "macro_pmi": {"call": _call_macro_pmi, "parse": _parse_macro_pmi},
-        "macro_overview": {"call": _call_macro_overview, "parse": _passthrough_parser},
-        "stock_info_panel": {"call": _call_stock_info_panel, "parse": _passthrough_parser},
+        # Phase 15.03 收口：宏观总览 / 个股信息聚合 转结构化
+        "macro_overview": {"call": _call_macro_overview, "parse": _parse_macro_overview},
+        "stock_info_panel": {"call": _call_stock_info_panel, "parse": _parse_stock_info_panel},
     }
 
 
@@ -3207,33 +7275,50 @@ def run_astock_feature(request: AstockFeatureRequest) -> AstockFeatureResponse:
     ticker = request.ticker.strip()
     mgr = get_cache(ticker)
 
+    def _execute_source() -> Any:
+        res = entry["call"](ticker, request.date, dict(request.params))
+        if isinstance(res, tuple) and len(res) == 2:
+            return {"data": res[0], "raw_md": res[1]}
+        return res
+
     with mgr.fetch(
         feature=request.feature,
         date=request.date,
-        source_fn=lambda: entry["call"](ticker, request.date, dict(request.params)),
+        source_fn=_execute_source,
         convert_box=True,
         params=dict(request.params),
-    ) as (raw_md, hit):
-        if hit:
-            # Cache hit: raw_md is already a dict with {data, raw_md}
-            if isinstance(raw_md, dict):
-                return AstockFeatureResponse(
-                    feature=request.feature,
-                    ticker=ticker,
-                    date=request.date,
-                    data=raw_md.get("data", {}),
-                    raw_md=raw_md.get("raw_md", ""),
+    ) as (payload, hit):
+        if isinstance(payload, dict) and "data" in payload and "raw_md" in payload:
+            data = payload.get("data", {})
+            raw_md = str(payload.get("raw_md", ""))
+            if not hit:
+                # Ensure normalized structure is persisted
+                mgr.set(
+                    request.feature,
+                    request.date,
+                    {"data": data, "raw_md": raw_md},
+                    params=dict(request.params),
                 )
+            return AstockFeatureResponse(
+                feature=request.feature,
+                ticker=ticker,
+                date=request.date,
+                data=data,
+                raw_md=raw_md,
+            )
+
+        if hit:
             # Backward compat: old cache format stored raw_md directly
             return AstockFeatureResponse(
                 feature=request.feature,
                 ticker=ticker,
                 date=request.date,
                 data={},
-                raw_md=str(raw_md),
+                raw_md=str(payload),
             )
 
-        # Cache miss: parse the raw markdown
+        # Cache miss on legacy string output: parse the raw markdown
+        raw_md = str(payload)
         data = entry["parse"](raw_md, ticker, request.date, dict(request.params))
 
         # Store both parsed data and raw markdown in cache

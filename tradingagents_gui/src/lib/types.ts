@@ -512,6 +512,7 @@ export interface NorthboundData {
   hgt_net_inflow?: number | null;
   sgt_net_inflow?: number | null;
   history: NorthboundDay[];
+  notice?: string | null;   // 数据质量提示（数据源冻结值等）
 }
 
 export interface ConceptBlockItem {
@@ -681,7 +682,13 @@ export type AstockFeatureKey =
   | "concerted_action"
   // Phase 17.29: 资金流向历史（东财 push2his fflow daykline，个股级 + 市场级）
   | "stock_fund_flow_hist"
-  | "market_fund_flow_hist";
+  | "market_fund_flow_hist"
+  // Phase 17.34: 个股融资融券历史（东财 rzrq 域个股维度时序）
+  | "margin_stock_hist"
+  // Phase 17.37: 十大股东（东财 F10 域，与 free_holders 十大流通股东互补）
+  | "top_holders"
+  // Phase 17.68: 大笔成交复盘（腾讯 T-1 分笔归档，尾盘大单）
+  | "tick_big_trades";
 
 export interface AstockFeatureTab {
   key: AstockFeatureKey;
@@ -731,6 +738,9 @@ export const ASTOCK_FEATURE_TABS: AstockFeatureTab[] = [
   { key: "concerted_action",  label: "一致行动人", needsAStock: true },
   // Phase 17.29: 资金流向历史（东财 push2his fflow daykline，个股级）
   { key: "stock_fund_flow_hist", label: "资金流历史", needsAStock: true },
+  { key: "margin_stock_hist", label: "两融历史", needsAStock: true },
+  { key: "top_holders", label: "十大股东", needsAStock: true },
+  { key: "tick_big_trades", label: "大笔成交", needsAStock: true },
   // Phase 12.02: 持仓股东（东财 datacenter/F10，个股级）
   { key: "holder_num",         label: "股东户数",  needsAStock: true },
   { key: "free_holders",       label: "十大流通",  needsAStock: true },
@@ -1148,6 +1158,61 @@ export interface StockListBreadth {
   up: number;
   down: number;
   flat: number;
+}
+
+/** Phase 17.37: 港股/美股行情列表行（global_quotes，腾讯港美股字段）。 */
+export interface GlobalQuoteItem {
+  code: string;
+  name: string;
+  eng_name: string;
+  board: string;
+  market: "hk" | "us";
+  currency: string;
+  quote_time: string;
+  price: number | null;
+  last_close: number | null;
+  open: number | null;
+  high: number | null;
+  low: number | null;
+  volume: number | null;
+  chg: number | null;
+  chg_pct: number | null;
+  amount: number | null; // 元（港元/美元）
+  turnover_pct: number | null; // 仅美股
+  pe: number | null;
+  amplitude: number | null;
+  mcap_yi: number | null;
+  float_mcap_yi: number | null;
+}
+
+export interface GlobalQuotesResponse {
+  items: GlobalQuoteItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  breadth: StockListBreadth;
+  as_of: string;
+  source: string;
+  market: "hk" | "us";
+}
+
+/** Phase 17.39: 全球指数（美股三大 + 港股三 + A 股四，腾讯源）。 */
+export interface GlobalIndexItem {
+  region: "cn" | "hk" | "us";
+  code: string;
+  name: string;
+  price: number | null;
+  last_close: number | null;
+  chg: number | null;
+  chg_pct: number | null;
+  quote_time: string;
+  currency: string;
+}
+
+export interface GlobalIndicesResponse {
+  items: GlobalIndexItem[];
+  as_of: string;
+  source: string;
 }
 
 export interface StockListResponse {

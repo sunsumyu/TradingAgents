@@ -342,6 +342,48 @@ class TestRegexFallback:
         result = _parse_query_regex("随便说说")
         assert len(result.filters) == 0
 
+    def test_gui_presets_all_parse(self):
+        """Every built-in GUI preset must yield at least one filter offline.
+
+        Regression for the screener preset chips: without an LLM the regex
+        fallback previously returned no filters for most presets, so the panel
+        showed "无法解析选股条件".
+        """
+        from tradingagents_api.screener import _parse_query_regex
+        presets = [
+            "北向连续加仓且PE<20的消费股",
+            "高人气龙头股",
+            "龙虎榜净买入前10",
+            "低PEG成长股",
+            "概念板块龙头",
+            "高股息蓝筹",
+        ]
+        for q in presets:
+            result = _parse_query_regex(q)
+            assert result.filters, f"preset produced no filters: {q}"
+
+    def test_preset_field_mapping(self):
+        from tradingagents_api.screener import _parse_query_regex
+        fields = lambda q: {f.field for f in _parse_query_regex(q).filters}
+        assert "northbound_flow" in fields("北向连续加仓且PE<20的消费股")
+        assert "hot_stocks" in fields("高人气龙头股")
+        assert "dragon_tiger" in fields("龙虎榜净买入前10")
+        assert "profit_forecast" in fields("低PEG成长股")
+        assert "concept_blocks" in fields("概念板块龙头")
+        assert "dividend_yield" in fields("高股息蓝筹")
+
+    def test_northbound_continuous_operator(self):
+        from tradingagents_api.screener import _parse_query_regex
+        result = _parse_query_regex("北向连续加仓")
+        nb = [f for f in result.filters if f.field == "northbound_flow"]
+        assert nb and nb[0].operator == "连续加仓"
+
+    def test_dragon_tiger_net_buy_operator(self):
+        from tradingagents_api.screener import _parse_query_regex
+        result = _parse_query_regex("龙虎榜净买入前10")
+        dt = [f for f in result.filters if f.field == "dragon_tiger"]
+        assert dt and dt[0].operator == "net_buy"
+
     def test_llm_failure_falls_back_to_regex(self, monkeypatch):
         """When LLM raises, regex fallback should parse what it can."""
         def fail_create(config, **kw):

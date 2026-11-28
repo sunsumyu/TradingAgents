@@ -10,7 +10,18 @@ import { useEffect, useRef } from "react";
 import ReactECharts from "echarts-for-react";
 import type { KlineData, MacdData, RsiData, BollingerData } from "../../lib/types";
 import { CHART_COLORS } from "../../lib/echarts-theme";
-import { computeWR, computeCCI, computeExpma, computeXSChannel, computeTD9 } from "../../lib/chart-utils";
+import {
+  computeWR,
+  computeCCI,
+  computeExpma,
+  computeXSChannel,
+  computeTD9,
+  computeBias,
+  computeObv,
+  computeVr,
+  computeMtm,
+  computeTrix,
+} from "../../lib/chart-utils";
 import type { SubIndicatorKey, IndicatorParams } from "../../lib/chart-utils";
 
 /** Shared crosshair-sync wrapper used by both mini charts below. */
@@ -578,5 +589,292 @@ export function SubIndicatorPanel({
         : null;
     case "TD9":
       return kline?.ohlc?.length ? <TD9Mini kline={kline} crosshairTime={crosshairTime} /> : null;
+    case "BIAS":
+      return kline?.ohlc?.length ? <BiasMini kline={kline} period={params?.bias.period} crosshairTime={crosshairTime} /> : null;
+    case "OBV":
+      return kline?.ohlc?.length ? <ObvMini kline={kline} crosshairTime={crosshairTime} /> : null;
+    case "VR":
+      return kline?.ohlc?.length ? <VrMini kline={kline} period={params?.vr.period} crosshairTime={crosshairTime} /> : null;
+    case "MTM":
+      return kline?.ohlc?.length ? <MtmMini kline={kline} period={params?.mtm.period} crosshairTime={crosshairTime} /> : null;
+    case "TRIX":
+      return kline?.ohlc?.length ? <TrixMini kline={kline} period={params?.trix.period} crosshairTime={crosshairTime} /> : null;
   }
+}
+
+
+export function BiasMini({
+  kline,
+  period,
+  crosshairTime,
+}: {
+  kline: KlineData;
+  /** 缺省回退默认周期（params 未配置时）。 */
+  period?: number;
+  crosshairTime?: string | null;
+}) {
+  const chartRef = useRef<any>(null);
+  useCrosshairSync(chartRef, kline.dates, crosshairTime);
+
+  const values = computeBias(kline, period ?? 20);
+
+  const option = {
+    animation: false,
+    grid: { left: 50, right: 10, top: 20, bottom: 20 },
+    tooltip: { trigger: "axis" as const },
+    xAxis: {
+      type: "category" as const,
+      data: kline.dates,
+      axisLine: { lineStyle: { color: "#2B2B43" } },
+      axisLabel: { show: false },
+    },
+    yAxis: {
+      scale: true,
+      axisLine: { lineStyle: { color: "#2B2B43" } },
+      axisLabel: { color: "#787B86", fontSize: 9 },
+      splitLine: { lineStyle: { color: "#1E222D" } },
+    },
+    series: [
+      {
+        name: `BIAS(${period})`,
+        type: "line",
+        data: values,
+        symbol: "none",
+        lineStyle: { width: 1.2, color: CHART_COLORS.purple },
+        markLine: {
+          silent: true,
+          symbol: "none",
+          lineStyle: { type: "dashed" as const, width: 0.5 },
+          data: [{ yAxis: 0, lineStyle: { color: "#4C525E" } }],
+        },
+      },
+    ],
+  };
+
+  return (
+    <div className="h-full">
+      <ReactECharts ref={chartRef} option={option} style={{ height: "100%", width: "100%" }} notMerge />
+    </div>
+  );
+}
+export function ObvMini({
+  kline,
+  crosshairTime,
+}: {
+  kline: KlineData;
+  crosshairTime?: string | null;
+}) {
+  const chartRef = useRef<any>(null);
+  useCrosshairSync(chartRef, kline.dates, crosshairTime);
+
+  const values = computeObv(kline);
+
+  const option = {
+    animation: false,
+    grid: { left: 50, right: 10, top: 20, bottom: 20 },
+    tooltip: { trigger: "axis" as const },
+    xAxis: {
+      type: "category" as const,
+      data: kline.dates,
+      axisLine: { lineStyle: { color: "#2B2B43" } },
+      axisLabel: { show: false },
+    },
+    yAxis: {
+      scale: true,
+      axisLine: { lineStyle: { color: "#2B2B43" } },
+      axisLabel: { color: "#787B86", fontSize: 9 },
+      splitLine: { lineStyle: { color: "#1E222D" } },
+    },
+    series: [
+      {
+        name: "OBV",
+        type: "line",
+        data: values,
+        symbol: "none",
+        lineStyle: { width: 1.2, color: CHART_COLORS.blue },
+      },
+    ],
+  };
+
+  return (
+    <div className="h-full">
+      <ReactECharts ref={chartRef} option={option} style={{ height: "100%", width: "100%" }} notMerge />
+    </div>
+  );
+}
+export function VrMini({
+  kline,
+  period,
+  crosshairTime,
+}: {
+  kline: KlineData;
+  /** 缺省回退默认周期（params 未配置时）。 */
+  period?: number;
+  crosshairTime?: string | null;
+}) {
+  const chartRef = useRef<any>(null);
+  useCrosshairSync(chartRef, kline.dates, crosshairTime);
+
+  const values = computeVr(kline, period ?? 26);
+
+  const option = {
+    animation: false,
+    grid: { left: 50, right: 10, top: 20, bottom: 20 },
+    tooltip: { trigger: "axis" as const },
+    xAxis: {
+      type: "category" as const,
+      data: kline.dates,
+      axisLine: { lineStyle: { color: "#2B2B43" } },
+      axisLabel: { show: false },
+    },
+    yAxis: {
+      scale: true,
+      axisLine: { lineStyle: { color: "#2B2B43" } },
+      axisLabel: { color: "#787B86", fontSize: 9 },
+      splitLine: { lineStyle: { color: "#1E222D" } },
+    },
+    series: [
+      {
+        name: `VR(${period})`,
+        type: "line",
+        data: values,
+        symbol: "none",
+        lineStyle: { width: 1.2, color: CHART_COLORS.yellow },
+        markLine: {
+          silent: true,
+          symbol: "none",
+          lineStyle: { type: "dashed" as const, width: 0.5 },
+          data: [{ yAxis: 160, lineStyle: { color: CHART_COLORS.red } }, { yAxis: 40, lineStyle: { color: CHART_COLORS.green } }],
+        },
+      },
+    ],
+  };
+
+  return (
+    <div className="h-full">
+      <ReactECharts ref={chartRef} option={option} style={{ height: "100%", width: "100%" }} notMerge />
+    </div>
+  );
+}
+export function MtmMini({
+  kline,
+  period,
+  crosshairTime,
+}: {
+  kline: KlineData;
+  /** 缺省回退默认周期（params 未配置时）。 */
+  period?: number;
+  crosshairTime?: string | null;
+}) {
+  const chartRef = useRef<any>(null);
+  useCrosshairSync(chartRef, kline.dates, crosshairTime);
+
+  const { mtm, mamtm } = computeMtm(kline, period ?? 12);
+
+  const option = {
+    animation: false,
+    grid: { left: 50, right: 10, top: 20, bottom: 20 },
+    tooltip: { trigger: "axis" as const },
+    xAxis: {
+      type: "category" as const,
+      data: kline.dates,
+      axisLine: { lineStyle: { color: "#2B2B43" } },
+      axisLabel: { show: false },
+    },
+    yAxis: {
+      scale: true,
+      axisLine: { lineStyle: { color: "#2B2B43" } },
+      axisLabel: { color: "#787B86", fontSize: 9 },
+      splitLine: { lineStyle: { color: "#1E222D" } },
+    },
+    series: [
+      {
+        name: `MTM(${period})`,
+        type: "line",
+        data: mtm,
+        symbol: "none",
+        lineStyle: { width: 1.2, color: CHART_COLORS.blue },
+        markLine: {
+          silent: true,
+          symbol: "none",
+          lineStyle: { type: "dashed" as const, width: 0.5 },
+          data: [{ yAxis: 0, lineStyle: { color: "#4C525E" } }],
+        },
+      },
+      {
+        name: "MTMA(9)",
+        type: "line",
+        data: mamtm,
+        symbol: "none",
+        lineStyle: { width: 1.2, color: CHART_COLORS.yellow },
+      },
+    ],
+  };
+
+  return (
+    <div className="h-full">
+      <ReactECharts ref={chartRef} option={option} style={{ height: "100%", width: "100%" }} notMerge />
+    </div>
+  );
+}
+export function TrixMini({
+  kline,
+  period,
+  crosshairTime,
+}: {
+  kline: KlineData;
+  /** 缺省回退默认周期（params 未配置时）。 */
+  period?: number;
+  crosshairTime?: string | null;
+}) {
+  const chartRef = useRef<any>(null);
+  useCrosshairSync(chartRef, kline.dates, crosshairTime);
+
+  const { trix, matrix } = computeTrix(kline, period ?? 12);
+
+  const option = {
+    animation: false,
+    grid: { left: 50, right: 10, top: 20, bottom: 20 },
+    tooltip: { trigger: "axis" as const },
+    xAxis: {
+      type: "category" as const,
+      data: kline.dates,
+      axisLine: { lineStyle: { color: "#2B2B43" } },
+      axisLabel: { show: false },
+    },
+    yAxis: {
+      scale: true,
+      axisLine: { lineStyle: { color: "#2B2B43" } },
+      axisLabel: { color: "#787B86", fontSize: 9 },
+      splitLine: { lineStyle: { color: "#1E222D" } },
+    },
+    series: [
+      {
+        name: `TRIX(${period})`,
+        type: "line",
+        data: trix,
+        symbol: "none",
+        lineStyle: { width: 1.2, color: CHART_COLORS.purple },
+        markLine: {
+          silent: true,
+          symbol: "none",
+          lineStyle: { type: "dashed" as const, width: 0.5 },
+          data: [{ yAxis: 0, lineStyle: { color: "#4C525E" } }],
+        },
+      },
+      {
+        name: "MATRIX(9)",
+        type: "line",
+        data: matrix,
+        symbol: "none",
+        lineStyle: { width: 1.2, color: CHART_COLORS.yellow },
+      },
+    ],
+  };
+
+  return (
+    <div className="h-full">
+      <ReactECharts ref={chartRef} option={option} style={{ height: "100%", width: "100%" }} notMerge />
+    </div>
+  );
 }

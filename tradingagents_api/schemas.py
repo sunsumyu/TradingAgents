@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 
@@ -95,6 +97,24 @@ class ModelInfo(BaseModel):
 
     label: str = Field(description="Display label for the model")
     id: str = Field(description="Model identifier string")
+
+
+class LlmTestRequest(BaseModel):
+    """Request body for a lightweight LLM connectivity/credential probe."""
+
+    provider: str = Field(description="LLM provider name")
+    model: str = Field(description="Model identifier to probe")
+    api_key: str | None = Field(default=None, description="API key for this provider")
+    backend_url: str | None = Field(default=None, description="Custom API base URL")
+
+
+class LlmTestResponse(BaseModel):
+    """Result of an LLM connectivity/credential probe."""
+
+    ok: bool = Field(description="Whether the probe reached the model successfully")
+    message: str = Field(default="", description="Human-readable detail")
+    provider: str = Field(default="", description="Provider that was probed")
+    model: str = Field(default="", description="Model that was probed")
 
 
 class ProviderInfo(BaseModel):

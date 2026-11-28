@@ -5,7 +5,7 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, ArrowUpDown, RotateCcw, X } from "lucide-react";
+import { ArrowLeft, ArrowUpDown, Plus, RotateCcw, X } from "lucide-react";
 import ReactECharts from "echarts-for-react";
 import { api } from "../../lib/api";
 import type { PortfolioResponse, TradeRecord, NavPoint } from "../../lib/types";
@@ -97,7 +97,7 @@ function TradeDialog({ ticker, name, onTrade, onClose }: TradeDialogProps) {
               className="input w-full mt-0.5"
               value={price}
               onChange={(e) => setPrice(e.target.value)}
-              placeholder="留空使用最新价"
+              placeholder="请输入成交价"
               step="0.01"
             />
           </div>
@@ -198,6 +198,7 @@ export default function PortfolioPanel({ onBack }: Props) {
   const [error, setError] = useState("");
   const [activeTab, setActiveTab] = useState<"positions" | "history">("positions");
   const [tradeDialog, setTradeDialog] = useState<{ ticker: string; name?: string } | null>(null);
+  const [newTicker, setNewTicker] = useState("");
   const [sortKey, setSortKey] = useState<"pnl_pct" | "pnl" | "market_value">("pnl_pct");
   const [sortAsc, setSortAsc] = useState(false);
 
@@ -236,6 +237,12 @@ export default function PortfolioPanel({ onBack }: Props) {
     setTrades([]);
     setNavHistory([]);
   }, []);
+
+  const openNewTrade = useCallback(() => {
+    const t = newTicker.trim().toUpperCase();
+    if (!t) return;
+    setTradeDialog({ ticker: t });
+  }, [newTicker]);
 
   const sortedPositions = portfolio
     ? [...portfolio.positions].sort((a, b) => {
@@ -320,7 +327,24 @@ export default function PortfolioPanel({ onBack }: Props) {
               {tab === "positions" ? "持仓" : `交易记录 (${trades.length})`}
             </button>
           ))}
-          <div className="ml-auto flex gap-1">
+          <div className="ml-auto flex items-center gap-2">
+            <input
+              className="input w-28 h-6 text-[11px]"
+              value={newTicker}
+              onChange={(e) => setNewTicker(e.target.value.toUpperCase())}
+              onKeyDown={(e) => { if (e.key === "Enter") openNewTrade(); }}
+              placeholder="代码"
+              title="输入股票代码后点击「交易」"
+            />
+            <button
+              className="text-[11px] text-accent hover:underline flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+              onClick={openNewTrade}
+              disabled={!newTicker.trim()}
+              title="新建模拟交易"
+            >
+              <Plus size={11} />
+              交易
+            </button>
             <button
               className="text-[11px] text-text-secondary hover:text-down flex items-center gap-1"
               onClick={handleReset}
@@ -337,7 +361,24 @@ export default function PortfolioPanel({ onBack }: Props) {
           <Card>
             {sortedPositions.length === 0 ? (
               <div className="text-center py-8 text-text-muted text-[12px]">
-                暂无持仓，点击「交易」按钮开始模拟交易
+                <div>暂无持仓</div>
+                <div className="mt-3 flex items-center justify-center gap-2">
+                  <input
+                    className="input w-28 h-6 text-[11px]"
+                    value={newTicker}
+                    onChange={(e) => setNewTicker(e.target.value.toUpperCase())}
+                    onKeyDown={(e) => { if (e.key === "Enter") openNewTrade(); }}
+                    placeholder="输入代码"
+                  />
+                  <button
+                    className="btn-ghost text-[11px] h-6 px-2 flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                    onClick={openNewTrade}
+                    disabled={!newTicker.trim()}
+                  >
+                    <Plus size={11} />
+                    交易
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="overflow-x-auto">

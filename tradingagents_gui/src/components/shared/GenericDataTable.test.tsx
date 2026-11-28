@@ -8,7 +8,7 @@
 
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import GenericDataTable, { rowsFromData } from "./GenericDataTable";
+import GenericDataTable, { buildCsv, rowsFromData } from "./GenericDataTable";
 import type { FeatureColumn } from "../../lib/types";
 
 const COLS: FeatureColumn[] = [
@@ -145,5 +145,34 @@ describe("rowsFromData adapter", () => {
     expect(rowsFromData({})).toBeNull();
     expect(rowsFromData(null)).toBeNull();
     expect(rowsFromData(undefined)).toBeNull();
+  });
+});
+
+
+// ── Phase 17.54: CSV 导出 ────────────────────────────────────────────────────
+
+describe("buildCsv", () => {
+  const cols: FeatureColumn[] = [
+    { key: "code", label: "代码", unit: "text", format: "text" },
+    { key: "chg_pct", label: "涨跌幅", unit: "percent", format: "float2" },
+    { key: "note", label: "备注,含逗号", unit: "text", format: "text" },
+  ];
+
+  it("joins header + formatted rows with CRLF and BOM", () => {
+    const csv = buildCsv(cols, [
+      { code: "600519", chg_pct: 1.22, note: "正常" },
+      { code: "000001", chg_pct: -0.5, note: "x" },
+    ]);
+    expect(csv.charCodeAt(0)).toBe(0xfeff); // BOM
+    const body = csv.slice(1);
+    const lines = body.split("\r\n");
+    expect(lines[1]).toContain("1.22%");
+  });
+
+  it("escapes commas and quotes in values", () => {
+    const csv = buildCsv(cols, [{ code: "x", chg_pct: 0, note: '含"引号",和逗号' }]);
+    const body = csv.slice(1);
+    const dataLine = body.split("\r\n")[1];
+    expect(dataLine).toContain('"含""引号"",和逗号"');
   });
 });

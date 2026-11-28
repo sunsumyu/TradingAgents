@@ -10,7 +10,19 @@
 import { useState, useCallback, useMemo } from "react";
 import type { KlineData, MacdData, RsiData, BollingerData } from "../../lib/types";
 import type { IndicatorParams } from "../../lib/chart-utils";
-import { computeWR, computeCCI, computeExpma, computeTD9, SUB_INDICATORS, type SubIndicatorKey } from "../../lib/chart-utils";
+import {
+  computeWR,
+  computeCCI,
+  computeExpma,
+  computeTD9,
+  computeBias,
+  computeObv,
+  computeVr,
+  computeMtm,
+  computeTrix,
+  SUB_INDICATORS,
+  type SubIndicatorKey,
+} from "../../lib/chart-utils";
 import SubPanelHeader from "./SubPanelHeader";
 import IndicatorParamDialog, { type ParamTarget } from "./IndicatorParamDialog";
 import { SubIndicatorPanel } from "./SubIndicatorMinis";
@@ -54,6 +66,11 @@ function availableIndicators(
     avail.add("EXPMA");
     avail.add("XSChannel");
     avail.add("TD9");
+    avail.add("BIAS");
+    avail.add("OBV");
+    avail.add("VR");
+    avail.add("MTM");
+    avail.add("TRIX");
   }
   return avail;
 }
@@ -97,6 +114,26 @@ function subIndicatorDetail(
       const b = last(buyCount);
       const s = last(sellCount);
       return b && s ? `B:${b} S:${s}` : b ? `B:${b}` : s ? `S:${s}` : "—";
+    }
+    case "BIAS":
+      return kline?.ohlc?.length ? last(computeBias(kline, params?.bias.period ?? 20)) : undefined;
+    case "OBV":
+      return kline?.ohlc?.length ? last(computeObv(kline)) : undefined;
+    case "VR":
+      return kline?.ohlc?.length ? last(computeVr(kline, params?.vr.period ?? 26)) : undefined;
+    case "MTM": {
+      if (!kline?.ohlc?.length) return undefined;
+      const { mtm, mamtm } = computeMtm(kline, params?.mtm.period ?? 12);
+      const m = last(mtm);
+      const ma = last(mamtm);
+      return m != null ? `${m} / ${ma ?? "—"}` : undefined;
+    }
+    case "TRIX": {
+      if (!kline?.ohlc?.length) return undefined;
+      const { trix, matrix } = computeTrix(kline, params?.trix.period ?? 12);
+      const t = last(trix);
+      const ma = last(matrix);
+      return t != null ? `${t} / ${ma ?? "—"}` : undefined;
     }
     default:
       return undefined;
@@ -172,7 +209,14 @@ export default function SubPanels({
               detail={details.get(key)}
               onSelect={(k) => handleSelect(i, k)}
               onOpenParams={
-                key === "MACD" || key === "RSI" || key === "EXPMA" || key === "XSChannel"
+                key === "MACD" ||
+                key === "RSI" ||
+                key === "EXPMA" ||
+                key === "XSChannel" ||
+                key === "BIAS" ||
+                key === "VR" ||
+                key === "MTM" ||
+                key === "TRIX"
                   ? () => setParamDialog(key as ParamTarget)
                   : undefined
               }

@@ -2,10 +2,19 @@
 
 from fastapi import APIRouter, HTTPException
 
+from tradingagents.cache.manager import register_feature_ttl
+
+from ..chart_data import build_chart_data
+from ..chart_data.fetchers import is_minute_interval
 from ..market_data import build_market_data
 from ..schemas import ChartDataRequest, MarketDataRequest, MarketDataResponse
 
 router = APIRouter()
+
+# Minute chart pulls are slow (a 60m Sina fetch takes ~20s) and the frontend
+# re-requests them on every viewport switch — cache briefly so repeats are
+# instant while staying fresh enough for intraday charts.
+register_feature_ttl("chart_data_minute", 180)
 
 
 @router.post("/api/market-data")
@@ -38,8 +47,37 @@ async def get_chart_data(request: ChartDataRequest):
 
     Returns kline, MACD, RSI, Bollinger, and fund flow data for the specified
     number of calendar days.
+
+    Minute intervals go through the cache layer with a short TTL (see
+    ``register_feature_ttl("chart_data_minute")``); daily bars keep the
+    historical uncached path (already fast via inner ohlcv caches).
     """
-    from ..chart_data import build_chart_data
+    if request.interval and is_minute_interval(request.interval):
+        from tradingagents.cache.manager import get_cache
+
+        mgr = get_cache(request.ticker)
+
+        def _source():
+            chart = build_chart_data(
+                {}, request.ticker, request.date, days=request.days, interval=request.interval
+            )
+            return chart.model_dump() if chart is not None else None
+
+        with mgr.fetch(
+            "chart_data_minute", request.date, _source,
+            days=request.days, interval=request.interval,
+        ) as (data, hit):
+            if data is None:
+                raise HTTPException(
+                    status_code=404, detail=f"No chart data available for {request.ticker}"
+                )
+            return {
+                "ticker": request.ticker,
+                "date": request.date,
+                "days": request.days,
+                "interval": request.interval,
+                **data,
+            }
 
     chart = build_chart_data(
         {}, request.ticker, request.date, days=request.days, interval=request.interval

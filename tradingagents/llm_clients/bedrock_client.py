@@ -1,7 +1,12 @@
 import os
 from typing import Any
 
-from .base_client import BaseLLMClient, normalize_content, warn_if_truncated
+from .base_client import (
+    BaseLLMClient,
+    normalize_content,
+    resolve_model_name,
+    warn_if_truncated,
+)
 from .validators import validate_model
 
 # Bedrock has no global default region; us-west-2 hosts the broadest model set.
@@ -33,7 +38,7 @@ def _bedrock_class():
 
         def invoke(self, input, config=None, **kwargs):
             response = super().invoke(input, config, **kwargs)
-            warn_if_truncated(response, self.model_name)
+            warn_if_truncated(response, resolve_model_name(self))
             return normalize_content(response)
 
     _BEDROCK_CLASS = NormalizedChatBedrockConverse

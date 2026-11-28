@@ -68,8 +68,14 @@ _pg_available: bool | None = None  # None = not checked yet
 
 _PG_DSN = PG_DSN
 
+# This module historically shared the ``data_cache`` table name with
+# ``tradingagents/cache/manager.py`` (CacheManager), whose schema stores
+# ``created_at`` as TIMESTAMPTZ. Two owners + one table name meant whichever
+# bootstrapped first won and the other's writes failed with a type mismatch.
+# DataCache therefore owns the dedicated ``data_cache_kv`` table (epoch-based
+# created_at); CacheManager keeps ``data_cache`` untouched.
 _CREATE_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS data_cache (
+CREATE TABLE IF NOT EXISTS data_cache_kv (
     cache_key   VARCHAR(256) NOT NULL,
     ticker      VARCHAR(16)  NOT NULL DEFAULT '',
     data_type   VARCHAR(64)  NOT NULL,
@@ -78,9 +84,9 @@ CREATE TABLE IF NOT EXISTS data_cache (
     access_count INTEGER DEFAULT 1,
     PRIMARY KEY (cache_key, ticker)
 );
-CREATE INDEX IF NOT EXISTS idx_dc_data_type ON data_cache(data_type);
-CREATE INDEX IF NOT EXISTS idx_dc_ticker ON data_cache(ticker);
-CREATE INDEX IF NOT EXISTS idx_dc_created ON data_cache(created_at);
+CREATE INDEX IF NOT EXISTS idx_dckv_data_type ON data_cache_kv(data_type);
+CREATE INDEX IF NOT EXISTS idx_dckv_ticker ON data_cache_kv(ticker);
+CREATE INDEX IF NOT EXISTS idx_dckv_created ON data_cache_kv(created_at);
 """
 
 
@@ -103,7 +109,7 @@ def _get_pg_pool():
                 # Bootstrap DDL only when the table is absent — the runtime
                 # account holds no table ownership, so re-running it would
                 # raise even with IF NOT EXISTS.
-                cur.execute("SELECT to_regclass('public.data_cache')")
+                cur.execute("SELECT to_regclass('public.data_cache_kv')")
                 if cur.fetchone()[0] is None:
                     cur.execute(_CREATE_TABLE_SQL)
             conn.commit()
@@ -181,9 +187,9 @@ class DataCache:
             try:
                 with conn.cursor() as cur:
                     if data_type:
-                        cur.execute("DELETE FROM data_cache WHERE ticker = %s AND data_type = %s", (self._ticker, data_type))
+                        cur.execute("DELETE FROM data_cache_kv WHERE ticker = %s AND data_type = %s", (self._ticker, data_type))
                     else:
-                        cur.execute("DELETE FROM data_cache WHERE ticker = %s", (self._ticker,))
+                        cur.execute("DELETE FROM data_cache_kv WHERE ticker = %s", (self._ticker,))
                     n = cur.rowcount
                 conn.commit()
                 return n
@@ -204,7 +210,7 @@ class DataCache:
             conn = self._pg.getconn()
             try:
                 with conn.cursor() as cur:
-                    cur.execute("DELETE FROM data_cache WHERE created_at < %s", (cutoff,))
+                    cur.execute("DELETE FROM data_cache_kv WHERE created_at < %s", (cutoff,))
                     n = cur.rowcount
                 conn.commit()
                 return n
@@ -223,9 +229,9 @@ class DataCache:
             conn = self._pg.getconn()
             try:
                 with conn.cursor() as cur:
-                    cur.execute("SELECT COUNT(*) FROM data_cache WHERE ticker = %s", (self._ticker,))
+                    cur.execute("SELECT COUNT(*) FROM data_cache_kv WHERE ticker = %s", (self._ticker,))
                     total = cur.fetchone()[0]
-                    cur.execute("SELECT data_type, COUNT(*) FROM data_cache WHERE ticker = %s GROUP BY data_type", (self._ticker,))
+                    cur.execute("SELECT data_type, COUNT(*) FROM data_cache_kv WHERE ticker = %s GROUP BY data_type", (self._ticker,))
                     for row in cur.fetchall():
                         by_type[row[0]] = row[1]
             finally:
@@ -266,7 +272,7 @@ class DataCache:
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT result, created_at, data_type FROM data_cache WHERE cache_key = %s AND ticker = %s",
+                    "SELECT result, created_at, data_type FROM data_cache_kv WHERE cache_key = %s AND ticker = %s",
                     (cache_key, self._ticker),
                 )
                 row = cur.fetchone()
@@ -276,12 +282,12 @@ class DataCache:
                 result_json, created_at, data_type = row
                 effective_ttl = ttl_seconds if ttl_seconds is not None else _ttl_for_type(data_type)
                 if time.time() - created_at > effective_ttl:
-                    cur.execute("DELETE FROM data_cache WHERE cache_key = %s AND ticker = %s", (cache_key, self._ticker))
+                    cur.execute("DELETE FROM data_cache_kv WHERE cache_key = %s AND ticker = %s", (cache_key, self._ticker))
                     conn.commit()
                     self._misses += 1
                     return None
                 cur.execute(
-                    "UPDATE data_cache SET access_count = access_count + 1 WHERE cache_key = %s AND ticker = %s",
+                    "UPDATE data_cache_kv SET access_count = access_count + 1 WHERE cache_key = %s AND ticker = %s",
                     (cache_key, self._ticker),
                 )
             conn.commit()
@@ -302,13 +308,13 @@ class DataCache:
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    """INSERT INTO data_cache (cache_key, ticker, data_type, result, created_at, access_count)
+                    """INSERT INTO data_cache_kv (cache_key, ticker, data_type, result, created_at, access_count)
                        VALUES (%s, %s, %s, %s, %s, 1)
                        ON CONFLICT (cache_key, ticker) DO UPDATE SET
                          result = EXCLUDED.result,
                          data_type = EXCLUDED.data_type,
                          created_at = EXCLUDED.created_at,
-                         access_count = data_cache.access_count + 1""",
+                         access_count = data_cache_kv.access_count + 1""",
                     (cache_key, self._ticker, data_type,
                      json.dumps(result, ensure_ascii=False), time.time()),
                 )

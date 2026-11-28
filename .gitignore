@@ -224,3 +224,39 @@ __marimo__/
 # Enterprise env file (secrets) and generated run reports
 .env.enterprise
 reports/
+
+# Data-layer runtime caches & snapshots (regenerated automatically)
+tradingagents/dataflows/a_stock/.global_universe_*.json
+tradingagents/dataflows/a_stock/.market_universe.json
+tradingagents/dataflows/a_stock/.snapshot_*
+tradingagents/dataflows/a_stock/.tdengine_migration/
+
+# Transient runtime state & debug artifacts
+tmp_*.py
+_*.txt
+_*.log
+*.err
+*.out
+*.lock
+.*.lock
+.*_progress/
+.scratch/
+.check_progress_last.json
+_start_*.py
+debug_*.py
+probe_*.py
+check_*.py
+check_*.bat
+run_import_*.py
+
+# Node / tooling artifacts
+node_modules/
+tradingagents_gui/nul
+
+# Non-series workspace artifacts (user-managed)
+.specify/
+.zcode/
+gui-test-screenshots/
+docs/GUI_TEST_REPORT.md
+docs/architecture_diagram.html
+mihomo_api.py

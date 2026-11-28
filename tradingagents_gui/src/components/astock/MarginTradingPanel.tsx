@@ -146,28 +146,38 @@ export default function MarginTradingPanel({ data, rawMd, feature }: Props) {
 
   // margin_industry: show industry distribution
   if (feature === "margin_industry") {
+    const boardLabel = data?.board_type && data.board_type !== "-" ? data.board_type : "行业";
     return (
       <div className="h-full overflow-y-auto p-3 space-y-4">
         <div>
           <div className="text-[12px] text-[#D1D4DC] font-medium mb-2 flex items-center gap-2">
             <span className="w-1 h-3.5 rounded-full bg-[#FF9800]" />
-            融资融券行业分布
+            融资融券{boardLabel}分布
+            <span className="text-[10px] text-[#787B86] font-normal">
+              （{data?.date ? `${data.date} · ` : ""}共 {data?.total ?? items.length} 个板块，展示前 {items.length}）
+            </span>
           </div>
           <div className="overflow-x-auto rounded border border-[#1E222D]">
             <table className="w-full text-[11px] border-collapse">
               <thead>
                 <tr className="bg-[#1E222D]/80 border-b border-[#2A2E39]">
-                  <th className="px-2.5 py-1.5 text-left text-[#787B86] font-medium">行业</th>
+                  <th className="px-2.5 py-1.5 text-left text-[#787B86] font-medium">{boardLabel}</th>
+                  <th className="px-2.5 py-1.5 text-right text-[#787B86] font-medium">融资余额</th>
                   <th className="px-2.5 py-1.5 text-right text-[#787B86] font-medium">融资余额占比%</th>
-                  <th className="px-2.5 py-1.5 text-right text-[#787B86] font-medium">融券余额占比%</th>
+                  <th className="px-2.5 py-1.5 text-right text-[#787B86] font-medium">融券余额</th>
+                  <th className="px-2.5 py-1.5 text-right text-[#787B86] font-medium">两融余额</th>
+                  <th className="px-2.5 py-1.5 text-right text-[#787B86] font-medium">占流通市值比%</th>
                 </tr>
               </thead>
               <tbody>
                 {items.map((item: any, i: number) => (
                   <tr key={item.industry || i} className="border-b border-[#1E222D]/60 last:border-0 hover:bg-[#2A2E39]/50">
                     <td className="px-2.5 py-1.5 text-left text-[#D1D4DC]">{item.industry}</td>
+                    <td className="px-2.5 py-1.5 text-right tabular-nums text-[#D1D4DC]">{fmtYi(item.margin_balance)}</td>
                     <td className="px-2.5 py-1.5 text-right tabular-nums text-[#D1D4DC]">{item.margin_ratio_pct?.toFixed(2) ?? "—"}</td>
-                    <td className="px-2.5 py-1.5 text-right tabular-nums text-[#D1D4DC]">{item.short_ratio_pct?.toFixed(2) ?? "—"}</td>
+                    <td className="px-2.5 py-1.5 text-right tabular-nums text-[#787B86]">{fmtYi(item.short_balance)}</td>
+                    <td className="px-2.5 py-1.5 text-right tabular-nums text-[#D1D4DC]">{fmtYi(item.total_balance)}</td>
+                    <td className="px-2.5 py-1.5 text-right tabular-nums text-[#D1D4DC]">{item.market_cap_ratio_pct?.toFixed(2) ?? "—"}</td>
                   </tr>
                 ))}
               </tbody>

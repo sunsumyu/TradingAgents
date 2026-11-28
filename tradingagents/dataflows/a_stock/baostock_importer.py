@@ -895,6 +895,21 @@ def import_stock_bs(
         raise
     except Exception as exc:
         logger.warning("BaoStock exception %s/%s: %r", ticker, freq, exc)
+        # Salvage completed years exactly like the timeout path: a generic
+        # exception (decode error, connection reset) can fire AFTER several
+        # years finished parsing — discarding the sink threw away good bars
+        # and kept such stocks "failed" forever (observed on the 26-stock
+        # residue, 2026-11-10: sz.001228 fetched 2022+2023 then lost them).
+        if sink:
+            try:
+                from .utils import resolve_dateonly_bars as _resolve
+                salvaged, _ = _resolve(list(sink), f"kline_{freq}min")
+                written, n = _write_bars_pg(ticker, data_type, param_hash, salvaged, pool)
+                if written:
+                    logger.info("%s/%s: salvaged %d bars from exception (partial)", ticker, freq, n)
+                    return "partial", n, years_out
+            except Exception:
+                logger.warning("%s/%s: salvage-after-exception also failed", ticker, freq)
         return "failed", 0, years_out
     finally:
         _BS_FETCH_LOCK.release()

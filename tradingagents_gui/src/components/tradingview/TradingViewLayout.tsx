@@ -10,9 +10,11 @@
  */
 
 import { useState, useCallback, useRef, useEffect, useMemo } from "react";
-import { Loader2, Camera, Image, Maximize2, Minimize2, Activity, CandlestickChart } from "lucide-react";
+import { Loader2, Camera, Image, Maximize2, Minimize2, Activity, CandlestickChart, Download } from "lucide-react";
+import { downloadCsv } from "../shared/GenericDataTable";
 import { api } from "../../lib/api";
-import type { MacdData, RsiData, BollingerData } from "../../lib/types";
+import type {
+  FeatureColumn, MacdData, RsiData, BollingerData } from "../../lib/types";
 import { useChartStore } from "../../lib/useChartStore";
 import { useRealtimePrices } from "../../lib/useRealtimePrices";
 import { usePriceAlerts } from "../../lib/usePriceAlerts";
@@ -31,6 +33,19 @@ import WatchlistPanel from "./WatchlistPanel";
 import RightInfoPanel from "./RightInfoPanel";
 import SubPanels from "./SubPanels";
 import {
+  computeBbi,
+  computeBoll,
+  computeBias,
+  computeObv,
+  computeVr,
+  computeMtm,
+  computeTrix,
+  computeSar,
+  computeWR,
+  computeCCI,
+  computeExpma,
+  computeTD9,
+  computeXSChannel,
   computeSmaSeries,
   computeMacdSeries,
   computeRsiSeries,
@@ -115,6 +130,8 @@ export default function TradingViewLayout({
   const chartAreaRef = useRef<HTMLDivElement>(null);
 
   // ── Screenshot export (client-side) ──────────────────────────────────────
+
+
   const handleScreenshot = useCallback(() => {
     const area = chartAreaRef.current;
     if (!area) return;
@@ -380,6 +397,7 @@ export default function TradingViewLayout({
     [kline, closes, indicatorParams.macd],
   );
 
+
   const computedRsi = useMemo(
     () =>
       kline?.ohlc?.length
@@ -389,6 +407,125 @@ export default function TradingViewLayout({
   );
 
   // Compute latest price from kline, overlaid with the realtime quote when present
+  /** Phase 17.56: 图表数据导出——OHLCV + 全部指标序列（MA/EMA/KDJ/MACD/RSI/BOLL）CSV。 */
+  const handleExportData = useCallback(() => {
+    if (!kline) return;
+    const closes = kline.ohlc?.map((r) => r[1]) ?? [];
+    const wrSeries = computeWR(kline);
+    const cciSeries = computeCCI(kline);
+    const { short: expmaShort, long: expmaLong } = computeExpma(
+      closes,
+      indicatorParams.expma.short,
+      indicatorParams.expma.long,
+    );
+    const { buyCount: td9Buy, sellCount: td9Sell } = computeTD9(kline);
+    const biasSeries = computeBias(kline, indicatorParams.bias.period);
+    const obvSeries = computeObv(kline);
+    const vrSeries = computeVr(kline, indicatorParams.vr.period);
+    const { mtm: mtmSeries, mamtm: mtmaSeries } = computeMtm(kline, indicatorParams.mtm.period);
+    const { trix: trixSeries, matrix: trixMatrix } = computeTrix(kline, indicatorParams.trix.period);
+    const bbiSeries = computeBbi(kline);
+    const { sar: sarSeries } = computeSar(
+      kline,
+      (indicatorParams.sar.af_start ?? 2) / 100,
+      (indicatorParams.sar.af_step ?? 2) / 100,
+      (indicatorParams.sar.af_max ?? 20) / 100,
+    );
+    const { upper: bollUpper, mid: bollMid, lower: bollLower } = computeBoll(
+      kline,
+      indicatorParams.boll.period,
+      indicatorParams.boll.std_dev,
+    );
+    const { upper: xsUpper, lower: xsLower } = computeXSChannel(
+      kline,
+      indicatorParams.xsChannel.longPeriod,
+      indicatorParams.xsChannel.shortPeriod,
+      indicatorParams.xsChannel.k,
+    );
+    const rows = kline.dates.map((d, i) => ({
+      date: d,
+      open: kline.ohlc?.[i]?.[0] ?? null,
+      high: kline.ohlc?.[i]?.[3] ?? null,
+      low: kline.ohlc?.[i]?.[2] ?? null,
+      close: kline.ohlc?.[i]?.[1] ?? null,
+      volume: kline.volumes?.[i] ?? null,
+      ma5: kline.ma5?.[i] ?? null,
+      ma10: kline.ma10?.[i] ?? null,
+      ma20: kline.ma20?.[i] ?? null,
+      ma50: kline.ma50?.[i] ?? null,
+      ema12: kline.ema12?.[i] ?? null,
+      ema26: kline.ema26?.[i] ?? null,
+      kdj_k: kline.kdj_k?.[i] ?? null,
+      kdj_d: kline.kdj_d?.[i] ?? null,
+      kdj_j: kline.kdj_j?.[i] ?? null,
+      macd: computedMacd?.macd?.[i] ?? null,
+      macd_signal: computedMacd?.signal?.[i] ?? null,
+      macd_hist: computedMacd?.histogram?.[i] ?? null,
+      rsi: computedRsi?.values?.[i] ?? null,
+      boll_upper: bollUpper?.[i] ?? null,
+      boll_mid: bollMid?.[i] ?? null,
+      boll_lower: bollLower?.[i] ?? null,
+      wr: wrSeries?.[i] ?? null,
+      cci: cciSeries?.[i] ?? null,
+      expma_short: expmaShort?.[i] ?? null,
+      expma_long: expmaLong?.[i] ?? null,
+      td9_buy: td9Buy?.[i] ?? null,
+      td9_sell: td9Sell?.[i] ?? null,
+      bias: biasSeries?.[i] ?? null,
+      obv: obvSeries?.[i] ?? null,
+      vr: vrSeries?.[i] ?? null,
+      mtm: mtmSeries?.[i] ?? null,
+      mtma: mtmaSeries?.[i] ?? null,
+      trix: trixSeries?.[i] ?? null,
+      trix_matrix: trixMatrix?.[i] ?? null,
+      bbi: bbiSeries?.[i] ?? null,
+      sar: sarSeries?.[i] ?? null,
+      xs_upper: xsUpper?.[i] ?? null,
+      xs_lower: xsLower?.[i] ?? null,
+    }));
+    const columns: FeatureColumn[] = [
+      { key: "date", label: "日期", unit: "date", format: "date" },
+      { key: "open", label: "开盘", unit: "元", format: "float2" },
+      { key: "high", label: "最高", unit: "元", format: "float2" },
+      { key: "low", label: "最低", unit: "元", format: "float2" },
+      { key: "close", label: "收盘", unit: "元", format: "float2" },
+      { key: "volume", label: "成交量", unit: "count", format: "int" },
+      { key: "ma5", label: "MA5", unit: "元", format: "float2" },
+      { key: "ma10", label: "MA10", unit: "元", format: "float2" },
+      { key: "ma20", label: "MA20", unit: "元", format: "float2" },
+      { key: "ma50", label: "MA50", unit: "元", format: "float2" },
+      { key: "ema12", label: "EMA12", unit: "元", format: "float2" },
+      { key: "ema26", label: "EMA26", unit: "元", format: "float2" },
+      { key: "kdj_k", label: "KDJ_K", unit: "count", format: "float2" },
+      { key: "kdj_d", label: "KDJ_D", unit: "count", format: "float2" },
+      { key: "kdj_j", label: "KDJ_J", unit: "count", format: "float2" },
+      { key: "macd", label: "MACD", unit: "count", format: "float2" },
+      { key: "macd_signal", label: "MACD信号", unit: "count", format: "float2" },
+      { key: "macd_hist", label: "MACD柱", unit: "count", format: "float2" },
+      { key: "rsi", label: "RSI", unit: "count", format: "float2" },
+      { key: "boll_upper", label: "BOLL上轨", unit: "元", format: "float2" },
+      { key: "boll_mid", label: "BOLL中轨", unit: "元", format: "float2" },
+      { key: "boll_lower", label: "BOLL下轨", unit: "元", format: "float2" },
+      { key: "wr", label: "WR", unit: "percent", format: "float2" },
+      { key: "cci", label: "CCI", unit: "count", format: "float2" },
+      { key: "expma_short", label: "EXPMA短", unit: "元", format: "float2" },
+      { key: "expma_long", label: "EXPMA长", unit: "元", format: "float2" },
+      { key: "td9_buy", label: "TD9买入计数", unit: "count", format: "int" },
+      { key: "td9_sell", label: "TD9卖出计数", unit: "count", format: "int" },
+      { key: "bias", label: "BIAS", unit: "percent", format: "float2" },
+      { key: "obv", label: "OBV", unit: "count", format: "int" },
+      { key: "vr", label: "VR", unit: "count", format: "float2" },
+      { key: "mtm", label: "MTM", unit: "count", format: "float2" },
+      { key: "mtma", label: "MTMA", unit: "count", format: "float2" },
+      { key: "trix", label: "TRIX", unit: "percent", format: "float2" },
+      { key: "trix_matrix", label: "TRIX信号", unit: "percent", format: "float2" },
+      { key: "bbi", label: "BBI", unit: "元", format: "float2" },
+      { key: "sar", label: "SAR", unit: "元", format: "float2" },
+      { key: "xs_upper", label: "薛斯上轨", unit: "元", format: "float2" },
+      { key: "xs_lower", label: "薛斯下轨", unit: "元", format: "float2" },
+    ];
+    downloadCsv(columns, rows, `${ticker}_chart_data_${new Date().toISOString().slice(0, 10)}.csv`);
+  }, [kline, computedMacd, computedRsi, bollinger, indicatorParams, ticker]);
   const klineLatestPrice = kline?.ohlc?.length
     ? kline.ohlc[kline.ohlc.length - 1][1] // close is index 1
     : undefined;
@@ -461,6 +598,7 @@ export default function TradingViewLayout({
                   activeOverlays={activeOverlays}
                   activeTool={activeTool}
                   onCrosshairMove={handleCrosshairMove}
+                  params={indicatorParams}
                 />
               )}
             </div>
@@ -541,6 +679,13 @@ export default function TradingViewLayout({
                 : <Image size={14} className="text-[#787B86]" />}
             </button>
             <button
+              onClick={handleExportData}
+              className="p-1.5 rounded hover:bg-[#2A2E39] transition-colors shrink-0"
+              title="数据导出 CSV（OHLCV + 全部指标序列）"
+            >
+              <Download size={14} className="text-[#787B86]" />
+            </button>
+            <button
               onClick={() => setIsFullscreen(true)}
               className="p-1.5 rounded hover:bg-[#2A2E39] transition-colors shrink-0"
               title="全屏图表 (ESC 退出)"
@@ -550,7 +695,13 @@ export default function TradingViewLayout({
             <button
               onClick={() => setChartMode(isTimeline ? "kline" : "timeline")}
               className="p-1.5 mr-1 rounded hover:bg-[#2A2E39] transition-colors shrink-0"
-              title={isTimeline ? "切换到K线图" : "切换到分时图"}
+              title={
+                isTimeline
+                  ? "切换到K线图"
+                  : isMinuteTimeframe(timeframe)
+                    ? "切换到分时图"
+                    : "切换到收盘价折线图"
+              }
             >
               {isTimeline
                 ? <CandlestickChart size={14} className="text-[#787B86]" />
@@ -572,6 +723,7 @@ export default function TradingViewLayout({
                 activeTool={activeTool}
                 onCrosshairMove={handleCrosshairMove}
                 maSeries={maSeries}
+                params={indicatorParams}
               />
             )}
 

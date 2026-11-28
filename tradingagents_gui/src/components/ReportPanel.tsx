@@ -234,16 +234,16 @@ function SaveDropdown({
   const defaultFilename = `${ticker}_analysis_${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
 
   const saveMarkdown = async () => {
-    console.log("[DEBUG] saveMarkdown called, save function:", typeof save);
+    console.debug("[DEBUG] saveMarkdown called, save function:", typeof save);
     try {
       const filePath = await save({
         defaultPath: `${defaultFilename}.md`,
         filters: [{ name: "Markdown", extensions: ["md"] }],
       });
-      console.log("[DEBUG] save returned:", filePath);
+      console.debug("[DEBUG] save returned:", filePath);
       if (filePath) {
         await writeTextFile(filePath, reportMd);
-        console.log("[DEBUG] file written to:", filePath);
+        console.debug("[DEBUG] file written to:", filePath);
       }
     } catch (err) {
       console.error("[DEBUG] Save markdown failed:", err);

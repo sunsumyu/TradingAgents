@@ -11,6 +11,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from tradingagents_api import alerts as alerts_service
+from tradingagents_api.routers import alerts as alerts_router
 from tradingagents_api.server import app
 
 
@@ -180,6 +181,73 @@ class TestAlertChecking:
         result = client.post("/api/alerts/check",
                              json={"ticker": "000858", "price": 9999.0}).json()
         assert result["triggered"] == []
+
+
+    def test_auto_indicator_evaluation(self, client, monkeypatch):
+        """Phase 17.02: when the caller supplies no indicator_values, the
+        server auto-computes readings for armed indicator alerts."""
+        client.post("/api/alerts", json={
+            "ticker": "600519", "condition": "indicator_below",
+            "threshold": 30.0, "indicator": "RSI",
+        })
+        monkeypatch.setattr(
+            alerts_router, "auto_indicator_values",
+            lambda ticker, indicators: {"RSI": 25.0},
+        )
+        result = client.post("/api/alerts/check",
+                             json={"ticker": "600519", "price": 1800.0}).json()
+        assert len(result["triggered"]) == 1
+        assert result["triggered"][0]["indicator"] == "RSI"
+        assert result["unevaluated"] == []
+
+    def test_auto_indicator_failure_stays_armed(self, client, monkeypatch):
+        """Auto-computation failure degrades to empty values; the alert
+        stays armed and is surfaced as unevaluated (explicit, not silent)."""
+        client.post("/api/alerts", json={
+            "ticker": "600519", "condition": "indicator_below",
+            "threshold": 30.0, "indicator": "RSI",
+        })
+        monkeypatch.setattr(alerts_router, "auto_indicator_values",
+                            lambda ticker, indicators: {})
+        result = client.post("/api/alerts/check",
+                             json={"ticker": "600519", "price": 1800.0}).json()
+        assert result["triggered"] == []
+        assert len(result["unevaluated"]) == 1
+
+    def test_client_values_take_precedence(self, client, monkeypatch):
+        """Explicit client-supplied indicator_values bypass auto-computation."""
+        client.post("/api/alerts", json={
+            "ticker": "600519", "condition": "indicator_below",
+            "threshold": 30.0, "indicator": "RSI",
+        })
+        called = []
+
+        def _spy(ticker, indicators):
+            called.append(ticker)
+            return {"RSI": 25.0}
+
+        monkeypatch.setattr(alerts_router, "auto_indicator_values", _spy)
+        result = client.post("/api/alerts/check", json={
+            "ticker": "600519", "price": 1800.0,
+            "indicator_values": {"RSI": 80.0},
+        }).json()
+        assert result["triggered"] == []  # 80 > 30 -> not below
+        assert called == []  # auto-compute never invoked
+
+    def test_auto_computation_skipped_without_indicator_alerts(self, client, monkeypatch):
+        """No armed indicator/cross alerts -> auto-compute is not called."""
+        client.post("/api/alerts", json={
+            "ticker": "600519", "condition": "price_above", "threshold": 1800.0,
+        })
+        called = []
+        monkeypatch.setattr(
+            alerts_router, "auto_indicator_values",
+            lambda ticker, indicators: called.append((ticker, indicators)),
+        )
+        hit = client.post("/api/alerts/check",
+                          json={"ticker": "600519", "price": 1850.0}).json()
+        assert len(hit["triggered"]) == 1  # price alert evaluated normally
+        assert called == []
 
 
 # ── Ticket #12: GUI sync (local-first + server merge) ───────────────────────

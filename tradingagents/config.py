@@ -19,7 +19,7 @@ TRADINGAGENTS_HOME = Path(os.environ.get(
 # ── Backend ───────────────────────────────────────────────────────────────────
 
 BACKEND_HOST = os.environ.get("TRADINGAGENTS_BACKEND_HOST", "127.0.0.1")
-BACKEND_PORT = int(os.environ.get("TRADINGAGENTS_BACKEND_PORT", "8425"))
+BACKEND_PORT = int(os.environ.get("TRADINGAGENTS_BACKEND_PORT", "8800"))
 
 # ── Database ──────────────────────────────────────────────────────────────────
 

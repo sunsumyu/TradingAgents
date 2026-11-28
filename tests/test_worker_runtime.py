@@ -129,6 +129,19 @@ def test_log_handlers_keeps_stream_for_a_separate_stderr(tmp_path):
         h.close()
 
 
+def test_get_worker_lock_path_priority(tmp_path, monkeypatch):
+    from tradingagents.dataflows.a_stock.worker_runtime import get_worker_lock_path
+
+    # Explicit lock_dir
+    p1 = get_worker_lock_path("test_proc", lock_dir=tmp_path)
+    assert p1 == tmp_path / ".test_proc.lock"
+
+    # Environment variable priority
+    monkeypatch.setenv("TRADINGAGENTS_RUNTIME_DIR", str(tmp_path / "custom_run"))
+    p2 = get_worker_lock_path("test_proc")
+    assert p2 == tmp_path / "custom_run" / ".test_proc.lock"
+
+
 def test_log_handlers_keeps_stream_without_redirect(tmp_path):
     """With stderr elsewhere (a terminal, or pytest's capture): keep both."""
     handlers = log_handlers(str(tmp_path / "worker.log"))

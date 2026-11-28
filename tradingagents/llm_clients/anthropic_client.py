@@ -3,7 +3,12 @@ from typing import Any
 
 from langchain_anthropic import ChatAnthropic
 
-from .base_client import BaseLLMClient, normalize_content, warn_if_truncated
+from .base_client import (
+    BaseLLMClient,
+    normalize_content,
+    resolve_model_name,
+    warn_if_truncated,
+)
 from .validators import validate_model
 
 _PASSTHROUGH_KWARGS = (
@@ -48,7 +53,7 @@ class NormalizedChatAnthropic(ChatAnthropic):
 
     def invoke(self, input, config=None, **kwargs):
         response = super().invoke(input, config, **kwargs)
-        warn_if_truncated(response, self.model_name)
+        warn_if_truncated(response, resolve_model_name(self))
         return normalize_content(response)
 
 
@@ -72,7 +77,13 @@ class AnthropicClient(BaseLLMClient):
         llm_kwargs = {"model": self.model}
 
         if self.base_url:
-            llm_kwargs["base_url"] = self.base_url
+            clean_url = self.base_url.strip()
+            clean_url = re.sub(r"/(?:chat/)?completions/?$", "", clean_url, flags=re.IGNORECASE)
+            clean_url = re.sub(r"/messages/?$", "", clean_url, flags=re.IGNORECASE).rstrip("/")
+            # Anthropic SDK automatically appends /v1/messages to base_url.
+            # If base_url ends in /v1, the SDK would request /v1/v1/messages -> 404.
+            clean_url = re.sub(r"/v1/?$", "", clean_url, flags=re.IGNORECASE).rstrip("/")
+            llm_kwargs["base_url"] = clean_url
 
         for key in _PASSTHROUGH_KWARGS:
             if key not in self.kwargs:

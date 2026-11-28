@@ -17,6 +17,7 @@ import pandas as pd
 
 from .http_client import default_client
 from .utils import (
+    _UA,
     get_prefix,
     normalize_ticker,
     is_historical,
@@ -183,14 +184,12 @@ def get_concept_blocks(
         return f"Error fetching concept blocks for {code}: {str(e)}"
 
 
-def get_fund_flow(
-    ticker: Annotated[str, "A-stock code"],
-    curr_date: Annotated[str, "Date YYYY-MM-DD"],
-    include_history: Annotated[
-        bool, "Include historical daily fund flow (last 20 days)"
-    ] = True,
-) -> str:
-    """Get individual stock fund flow from 东财 push2."""
+def get_fund_flow_structured(
+    ticker: str,
+    curr_date: str,
+    include_history: bool = True,
+) -> tuple[dict[str, Any], str]:
+    """Get individual stock fund flow in dual-track format (structured dict + markdown)."""
     code = normalize_ticker(ticker)
     secid = f"1.{code}" if code.startswith("6") else f"0.{code}"
     lines = [
@@ -207,6 +206,8 @@ def get_fund_flow(
             f"那是今天的盘中数据，不是 {curr_date} 当天的。）\n"
         )
 
+    klines = []
+    main_net: float | None = None
     try:
         url_rt = "https://push2.eastmoney.com/api/qt/stock/fflow/kline/get"
         params_rt = {
@@ -214,7 +215,6 @@ def get_fund_flow(
             "fields1": "f1,f2,f3,f7",
             "fields2": "f51,f52,f53,f54,f55,f56,f57",
         }
-        klines = []
         if not historical:
             r = _em_get(url_rt, params=params_rt, timeout=10)
             d = r.json()
@@ -248,6 +248,7 @@ def get_fund_flow(
         else:
             lines.append("No realtime fund flow (non-trading hours or holiday)")
 
+        hist_klines = []
         if include_history:
             url_hist = (
                 "https://push2his.eastmoney.com"
@@ -303,25 +304,193 @@ def get_fund_flow(
                             f"| super={float(parts[5])/1e4:.0f}"
                         )
 
-        return "\n".join(lines)
+        # Build structured data
+        dates: list[str] = []
+        main_force: list[float] = []
+        retail: list[float] = []
+        large: list[float] = []
+        super_large: list[float] = []
+
+        for line in hist_klines:
+            parts = line.split(",")
+            if len(parts) >= 6:
+                d_str = parts[0][:10]
+                m = round(float(parts[1]) / 1e4)
+                s = round(float(parts[2]) / 1e4)
+                mid = round(float(parts[3]) / 1e4)
+                l = round(float(parts[4]) / 1e4)
+                sup = round(float(parts[5]) / 1e4)
+
+                dates.append(d_str)
+                main_force.append(float(m))
+                retail.append(float(s + mid))
+                large.append(float(l))
+                super_large.append(float(sup))
+
+        structured = {
+            "dates": dates,
+            "mainForce": main_force,
+            "retail": retail,
+            "large": large,
+            "super": super_large,
+            "close_main_net": main_net,
+        }
+        return structured, "\n".join(lines)
 
     except Exception as e:
-        return f"Error fetching fund flow for {code}: {str(e)}"
+        err_msg = f"Error fetching fund flow for {code}: {str(e)}"
+        return {"dates": [], "mainForce": [], "retail": [], "error": err_msg}, err_msg
 
 
-def get_dragon_tiger_board(
+def get_fund_flow(
+    ticker: Annotated[str, "A-stock code"],
+    curr_date: Annotated[str, "Date YYYY-MM-DD"],
+    include_history: Annotated[
+        bool, "Include historical daily fund flow (last 20 days)"
+    ] = True,
+) -> str:
+    """Get individual stock fund flow from 东财 push2 (Agent markdown facade)."""
+    _, md = get_fund_flow_structured(ticker, curr_date, include_history=include_history)
+    return md
+
+
+def build_dragon_tiger_data(
+    appearances_raw: list[dict],
+    buy_seats_raw: list[dict],
+    sell_seats_raw: list[dict],
+) -> dict[str, Any]:
+    """Convert raw Eastmoney responses into structured DragonTigerData dict."""
+    appearances = []
+    for row in appearances_raw:
+        net_buy = round((row.get("BILLBOARD_NET_AMT") or 0) / 10000, 1)
+        turnover = round(float(row.get("TURNOVERRATE") or 0), 2)
+        appearances.append({
+            "date": str(row.get("TRADE_DATE", ""))[:10],
+            "reason": row.get("EXPLANATION", ""),
+            "net_buy_wan": round(net_buy),
+            "turnover_rate": turnover,
+        })
+
+    buy_seats = []
+    inst_buy = 0.0
+    for row in buy_seats_raw[:5]:
+        b = round((row.get("BUY") or 0) / 10000, 1)
+        s = round((row.get("SELL") or 0) / 10000, 1)
+        name = row.get("OPERATEDEPT_NAME", "")
+        is_inst = "机构专用" in name
+        if is_inst:
+            inst_buy += b
+        buy_seats.append({
+            "name": name,
+            "side": "buy",
+            "buy_wan": b,
+            "sell_wan": s,
+            "net_wan": round(b - s, 1),
+            "is_institution": is_inst,
+        })
+
+    sell_seats = []
+    inst_sell = 0.0
+    for row in sell_seats_raw[:5]:
+        b = round((row.get("BUY") or 0) / 10000, 1)
+        s = round((row.get("SELL") or 0) / 10000, 1)
+        name = row.get("OPERATEDEPT_NAME", "")
+        is_inst = "机构专用" in name
+        if is_inst:
+            inst_sell += s
+        sell_seats.append({
+            "name": name,
+            "side": "sell",
+            "buy_wan": b,
+            "sell_wan": s,
+            "net_wan": round(b - s, 1),
+            "is_institution": is_inst,
+        })
+
+    return {
+        "appearances": appearances,
+        "buy_seats": buy_seats,
+        "sell_seats": sell_seats,
+        "inst_buy_wan": inst_buy if (inst_buy > 0 or inst_sell > 0) else None,
+        "inst_sell_wan": inst_sell if (inst_buy > 0 or inst_sell > 0) else None,
+    }
+
+
+def format_dragon_tiger_markdown(
+    code: str,
+    trade_date: str,
+    look_back_days: int,
+    data: dict[str, Any],
+    latest_date: str = "",
+    error_note: str = "",
+) -> str:
+    """Format structured dragon tiger data as standard Markdown for agents."""
+    lines = [f"# 龙虎榜数据 | {code} | {trade_date} (近{look_back_days}日)"]
+    if error_note:
+        lines.append(f"龙虎榜列表查询失败: {error_note}")
+        return "\n".join(lines)
+
+    apps = data.get("appearances", [])
+    if not apps:
+        lines.append(f"\n近{look_back_days}日未上龙虎榜。")
+    else:
+        lines.append(f"\n## 上榜记录 ({len(apps)} 次)")
+        lines.append("日期 | 原因 | 净买入(万) | 换手率")
+        for app in apps:
+            lines.append(
+                f"  {app['date']} "
+                f"| {app['reason']} "
+                f"| {app['net_buy_wan']:.0f} "
+                f"| {app['turnover_rate']:.2f}%"
+            )
+
+    buy_seats = data.get("buy_seats", [])
+    sell_seats = data.get("sell_seats", [])
+    if buy_seats or sell_seats:
+        lines.append(f"\n## 最近上榜席位明细 ({latest_date})")
+        if buy_seats:
+            lines.append("\n### 买入席位 TOP5")
+            lines.append("营业部 | 买入(万) | 卖出(万) | 净额(万)")
+            for s in buy_seats:
+                lines.append(
+                    f"  {s['name']} "
+                    f"| {s['buy_wan']:.1f} "
+                    f"| {s['sell_wan']:.1f} "
+                    f"| {s['net_wan']:.1f}"
+                )
+        if sell_seats:
+            lines.append("\n### 卖出席位 TOP5")
+            lines.append("营业部 | 买入(万) | 卖出(万) | 净额(万)")
+            for s in sell_seats:
+                lines.append(
+                    f"  {s['name']} "
+                    f"| {s['buy_wan']:.1f} "
+                    f"| {s['sell_wan']:.1f} "
+                    f"| {s['net_wan']:.1f}"
+                )
+
+    inst_buy = data.get("inst_buy_wan")
+    inst_sell = data.get("inst_sell_wan")
+    if inst_buy is not None or inst_sell is not None:
+        lines.append(f"\n## 机构资金")
+        lines.append(f"  买入 {inst_buy or 0:.0f} 万 | 卖出 {inst_sell or 0:.0f} 万 | 净额 {(inst_buy or 0) - (inst_sell or 0):.0f} 万")
+
+    return "\n".join(lines)
+
+
+def get_dragon_tiger_board_structured(
     ticker: str,
     trade_date: str,
     look_back_days: int = 30,
-) -> str:
-    """Get dragon-tiger board (龙虎榜) appearances and seat details."""
+) -> tuple[dict[str, Any], str]:
+    """Get dragon-tiger board (龙虎榜) appearances and seat details in dual-track format."""
     code = normalize_ticker(ticker)
     end_dt = datetime.strptime(trade_date, "%Y-%m-%d")
     start_dt = end_dt - pd.Timedelta(days=look_back_days)
     start_date_str = start_dt.strftime("%Y-%m-%d")
-    lines = [f"# 龙虎榜数据 | {code} | {trade_date} (近{look_back_days}日)"]
 
     data: list[dict] = []
+    error_note = ""
     try:
         data = _eastmoney_datacenter(
             "RPT_DAILYBILLBOARD_DETAILSNEW",
@@ -334,30 +503,15 @@ def get_dragon_tiger_board(
             sort_columns="TRADE_DATE",
             sort_types="-1",
         )
-        if not data:
-            lines.append(f"\n近{look_back_days}日未上龙虎榜。")
-        else:
-            lines.append(f"\n## 上榜记录 ({len(data)} 次)")
-            lines.append("日期 | 原因 | 净买入(万) | 换手率")
-            for row in data:
-                net_buy = round((row.get("BILLBOARD_NET_AMT") or 0) / 10000, 1)
-                turnover = round(float(row.get("TURNOVERRATE") or 0), 2)
-                lines.append(
-                    f"  {str(row.get('TRADE_DATE', ''))[:10]} "
-                    f"| {row.get('EXPLANATION', '')} "
-                    f"| {net_buy:.0f} "
-                    f"| {turnover:.2f}%"
-                )
     except Exception as e:
-        lines.append(f"龙虎榜列表查询失败: {e}")
+        error_note = str(e)
 
     buy_data: list[dict] = []
     sell_data: list[dict] = []
-    try:
-        if data:
+    latest_date = ""
+    if data:
+        try:
             latest_date = str(data[0].get("TRADE_DATE", ""))[:10]
-            lines.append(f"\n## 最近上榜席位明细 ({latest_date})")
-
             buy_data = _eastmoney_datacenter(
                 "RPT_BILLBOARD_DAILYDETAILSBUY",
                 filter_str=f"(TRADE_DATE='{latest_date}')(SECURITY_CODE=\"{code}\")",
@@ -365,20 +519,6 @@ def get_dragon_tiger_board(
                 sort_columns="BUY",
                 sort_types="-1",
             )
-            if buy_data:
-                lines.append("\n### 买入席位 TOP5")
-                lines.append("营业部 | 买入(万) | 卖出(万) | 净额(万)")
-                for row in buy_data[:5]:
-                    buy_amt = round((row.get("BUY") or 0) / 10000, 1)
-                    sell_amt = round((row.get("SELL") or 0) / 10000, 1)
-                    net_amt = round(buy_amt - sell_amt, 1)
-                    lines.append(
-                        f"  {row.get('OPERATEDEPT_NAME', '')} "
-                        f"| {buy_amt:.1f} "
-                        f"| {sell_amt:.1f} "
-                        f"| {net_amt:.1f}"
-                    )
-
             sell_data = _eastmoney_datacenter(
                 "RPT_BILLBOARD_DAILYDETAILSSELL",
                 filter_str=f"(TRADE_DATE='{latest_date}')(SECURITY_CODE=\"{code}\")",
@@ -386,24 +526,22 @@ def get_dragon_tiger_board(
                 sort_columns="SELL",
                 sort_types="-1",
             )
-            if sell_data:
-                lines.append("\n### 卖出席位 TOP5")
-                lines.append("营业部 | 买入(万) | 卖出(万) | 净额(万)")
-                for row in sell_data[:5]:
-                    buy_amt = round((row.get("BUY") or 0) / 10000, 1)
-                    sell_amt = round((row.get("SELL") or 0) / 10000, 1)
-                    net_amt = round(buy_amt - sell_amt, 1)
-                    lines.append(
-                        f"  {row.get('OPERATEDEPT_NAME', '')} "
-                        f"| {buy_amt:.1f} "
-                        f"| {sell_amt:.1f} "
-                        f"| {net_amt:.1f}"
-                    )
+        except Exception as e:
+            logger.warning("席位明细查询失败: %s", e)
 
-    except Exception as e:
-        lines.append(f"席位明细查询失败: {e}")
+    structured = build_dragon_tiger_data(data, buy_data, sell_data)
+    md = format_dragon_tiger_markdown(code, trade_date, look_back_days, structured, latest_date, error_note)
+    return structured, md
 
-    return "\n".join(lines)
+
+def get_dragon_tiger_board(
+    ticker: str,
+    trade_date: str,
+    look_back_days: int = 30,
+) -> str:
+    """Get dragon-tiger board (龙虎榜) appearances and seat details (Agent markdown facade)."""
+    _, md = get_dragon_tiger_board_structured(ticker, trade_date, look_back_days)
+    return md
 
 
 def get_lockup_expiry(
@@ -531,7 +669,6 @@ def get_indicators(
 ) -> str:
     """Get a specific technical indicator from mootdx."""
     from .mootdx_client import mootdx_call
-    from .utils import _build_name_code_map, _get_prefix
 
     code = normalize_ticker(ticker)
     logger.info("Fetching indicator %s for %s (look_back=%d)", indicator, code, look_back_days)

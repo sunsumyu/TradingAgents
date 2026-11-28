@@ -30,6 +30,25 @@ def _safe_akshare_call(fn_name: str, **kwargs) -> Any:
         return None
 
 
+def _f(v: Any) -> float:
+    """Coerce a cell to float, mapping NaN/None/NaT/'' to 0.0."""
+    try:
+        if v is None:
+            return 0.0
+        f = float(v)
+        return 0.0 if f != f else f  # NaN check
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _s(v: Any) -> str:
+    """Coerce a cell to a plain string; dates render as YYYY-MM-DD."""
+    if v is None:
+        return ""
+    s = str(v)
+    return "" if s in ("NaT", "nan", "None") else s[:10]
+
+
 def get_block_trade_detail(curr_date: str = "", market: str = "all") -> str:
     """个股大宗交易明细。
 
@@ -82,14 +101,18 @@ def get_block_trade_detail(curr_date: str = "", market: str = "all") -> str:
 
 
 def get_block_trade_industry(month: str = "") -> str:
-    """大宗交易行业分布（溢价/折价率 + 成交金额 + 成交次数）。
+    """大宗交易活跃 A 股统计（上榜次数 / 折溢率 / 总成交额）。
+
+    东财「大宗交易-活跃 A 股统计」按证券维度给出上榜次数与成交额
+    （akshare ``stock_dzjy_hygtj``），并无行业维度聚合，故按证券呈现。
 
     Returns markdown table::
 
-        # 大宗交易行业分布 | 2026-09
-        行业 | 溢折价率(%) | 成交金额(万) | 成交次数
+        # 大宗交易活跃股统计 | 2026-10
+        序号 | 证券代码 | 证券简称 | 最新价 | 涨跌幅(%) | 最近上榜日 |
+        上榜次数 | 溢价次数 | 折价次数 | 总成交额(万) | 折溢率(%)
     """
-    lines = ["# 大宗交易行业分布"]
+    lines = ["# 大宗交易活跃股统计"]
 
     if month:
         month_str = month
@@ -103,20 +126,31 @@ def get_block_trade_industry(month: str = "") -> str:
     symbol = period_map.get(month_str, "近三月")
     df = _safe_akshare_call("stock_dzjy_hygtj", symbol=symbol)
     if df is None or df.empty:
-        lines.append(f"\n{month_str} 无大宗交易行业数据。")
+        lines.append(f"\n{month_str} 无大宗交易活跃股数据。")
         return "\n".join(lines)
 
-    lines.append(f"\n共 {len(df)} 个行业")
-    lines.append("行业 | 溢折价率(%) | 成交金额(万) | 成交次数")
+    lines.append(f"\n共 {len(df)} 只证券")
+    lines.append(
+        "序号 | 证券代码 | 证券简称 | 最新价 | 涨跌幅(%) | 最近上榜日 | "
+        "上榜次数 | 溢价次数 | 折价次数 | 总成交额(万) | 折溢率(%)"
+    )
 
-    for _, row in df.iterrows():
-        industry = str(row.get("行业", row.get("名称", "")))
-        premium = row.get("溢折价率", row.get("溢价率", 0)) or 0
-        amount = row.get("成交金额", row.get("总金额", 0)) or 0
-        count = row.get("成交次数", row.get("总次数", 0)) or 0
+    for idx, (_, row) in enumerate(df.head(100).iterrows(), 1):
+        code = _s(row.get("证券代码", ""))
+        name = _s(row.get("证券简称", ""))
+        price = _f(row.get("最新价", 0))
+        chg = _f(row.get("涨跌幅", 0))
+        last_day = _s(row.get("最近上榜日", ""))
+        total_times = _f(row.get("上榜次数-总计", 0))
+        prem_times = _f(row.get("上榜次数-溢价", 0))
+        disc_times = _f(row.get("上榜次数-折价", 0))
+        amount = _f(row.get("总成交额", 0))
+        premium = _f(row.get("折溢率", 0))
 
         lines.append(
-            f"  {industry} | {float(premium):.2f} | {float(amount):.2f} | {int(count)}"
+            f"  {idx} | {code} | {name} | {price:.2f} | {chg:.2f} | {last_day} | "
+            f"{int(total_times)} | {int(prem_times)} | {int(disc_times)} | "
+            f"{amount:.2f} | {premium:.2f}"
         )
 
     return "\n".join(lines)
