@@ -74,6 +74,7 @@ def test_other_process_is_refused(tmp_path):
         proc.wait(timeout=15)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="taskkill /F 是 Windows 强杀语义")
 def test_lock_released_when_holder_dies(tmp_path):
     """A hard kill must never leave a stale lock blocking the next start."""
     proc = _spawn_holder("y", tmp_path)

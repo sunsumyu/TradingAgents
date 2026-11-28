@@ -22,6 +22,12 @@ try:
 except ImportError:  # pragma: no cover
     _HAS_PANDAS = False
 
+try:
+    import akquant  # noqa: F401 — availability probe（router 在请求时才 import）
+    _AKQUANT_AVAILABLE = True
+except ImportError:  # pragma: no cover — CI 无 Linux wheel，backtest extra 可不装
+    _AKQUANT_AVAILABLE = False
+
 
 class _RawMetrics:
     total_return = 0.12
@@ -96,6 +102,10 @@ class _FakeEngine:
         return self.run_result
 
 
+@pytest.mark.skipif(
+    not _AKQUANT_AVAILABLE,
+    reason="akquant 不可用（CI 无 Linux wheel）：router 请求时 import 失败按设计返回 503",
+)
 class TestBacktestHTTPContract:
 
     def test_full_roundtrip_with_curve(self, client):
