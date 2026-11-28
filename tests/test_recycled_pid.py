@@ -19,7 +19,9 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, r"F:\chain\TradingAgents")
-from tradingagents.dataflows.a_stock.worker_runtime import InstanceLock, lock_is_held
+import contextlib
+
+from tradingagents.dataflows.a_stock.worker_runtime import lock_is_held
 
 tmp = Path(tempfile.mkdtemp())
 holder = tmp / "holder.py"
@@ -53,8 +55,6 @@ assert not lock_is_held(lock_path), \
 print("case2 recycled PID (live stranger in file, holder dead): PASS (lock freed)")
 
 for f in (lock_path, holder):
-    try:
+    with contextlib.suppress(OSError):
         f.unlink()
-    except OSError:
-        pass
 print("ALL PASS")

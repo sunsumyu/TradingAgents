@@ -235,10 +235,7 @@ def main():
     if pool is None:
         sys.exit(1)
 
-    if args.tickers:
-        tickers = [t.strip() for t in args.tickers.split(",")]
-    else:
-        tickers = get_all_tickers()
+    tickers = [t.strip() for t in args.tickers.split(",")] if args.tickers else get_all_tickers()
     logger.info("Tickers: %d", len(tickers))
 
     s = _session()

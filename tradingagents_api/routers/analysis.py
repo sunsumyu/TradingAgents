@@ -5,8 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from datetime import date as _date
-from datetime import datetime
+from datetime import date as _date, datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Header, HTTPException
@@ -38,12 +37,12 @@ async def start_analyze(
             status_code=429,
             detail=f"分析任务过多，请稍后再试 ({exc})",
             headers={"Retry-After": "30"},
-        )
+        ) from exc
     except IdempotencyConflictError as exc:
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         logger.error("Failed to start analysis: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to start analysis: {exc}")
+        raise HTTPException(status_code=500, detail=f"Failed to start analysis: {exc}") from exc
 
 
 @router.get("/api/analyze/{task_id}/stream")

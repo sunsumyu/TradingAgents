@@ -5,7 +5,6 @@ completing, because the timeout was sized for the 4-analyst US graph.
 The fix scales the timeout with analyst count and debate depth.
 """
 
-import pytest
 from tradingagents_api.runner import compute_analysis_timeout_minutes
 
 

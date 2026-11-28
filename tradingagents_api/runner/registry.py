@@ -13,7 +13,7 @@ import os
 import threading
 import time
 from abc import ABC, abstractmethod
-from typing import Callable
+from collections.abc import Callable
 
 from .task_state import (
     ACTIVE_STATUSES,
@@ -289,9 +289,9 @@ class RedisTaskRegistry(BaseTaskRegistry):
             if "IDEMPOTENCY_CONFLICT" in err_msg:
                 raise IdempotencyConflictError(
                     "Idempotency-Key already used with a different request body"
-                )
+                ) from exc
             if "TOO_MANY_TASKS" in err_msg:
-                raise TooManyTasksError("Too many active analysis tasks in cluster")
+                raise TooManyTasksError("Too many active analysis tasks in cluster") from exc
             raise
 
         task_id = res[0]

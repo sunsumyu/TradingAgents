@@ -1,9 +1,7 @@
-import pytest
 from tradingagents.dataflows.interface import (
+    TOOLS_CATEGORIES,
     VENDOR_LIST,
     VENDOR_METHODS,
-    TOOLS_CATEGORIES,
-    get_category_for_method,
 )
 
 

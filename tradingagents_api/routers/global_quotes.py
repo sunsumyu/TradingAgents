@@ -61,7 +61,7 @@ async def get_global_quotes(
         return await run_in_threadpool(_load)
     except Exception as exc:  # 网络/数据源异常 → 500，前端显示错误态
         logger.error("global-quotes failed: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"港美股行情获取失败: {exc}")
+        raise HTTPException(status_code=500, detail=f"港美股行情获取失败: {exc}") from exc
 
 
 @router.get("/api/global-indices")
@@ -78,4 +78,4 @@ async def get_global_indices(
         return await run_in_threadpool(_load)
     except Exception as exc:
         logger.error("global-indices failed: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"全球指数获取失败: {exc}")
+        raise HTTPException(status_code=500, detail=f"全球指数获取失败: {exc}") from exc

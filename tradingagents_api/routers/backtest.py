@@ -90,7 +90,7 @@ async def run_backtest(request: BacktestRequest):
         raise HTTPException(
             status_code=503,
             detail=f"Backtesting engine not available: {e}. Install with: {INSTALL_HINT}",
-        )
+        ) from e
 
     engine = engine_cls()
 
@@ -106,7 +106,7 @@ async def run_backtest(request: BacktestRequest):
         raise HTTPException(
             status_code=503,
             detail=f"Backtesting engine not available: {e}. Install with: {INSTALL_HINT}",
-        )
+        ) from e
 
     try:
         result = engine.run(
@@ -121,12 +121,12 @@ async def run_backtest(request: BacktestRequest):
         raise HTTPException(
             status_code=503,
             detail=f"Backtesting engine not available: {e}. Install with: {INSTALL_HINT}",
-        )
+        ) from e
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         logger.error("Backtest failed for %s: %s", request.ticker, e)
-        raise HTTPException(status_code=500, detail=f"Backtest failed: {e}")
+        raise HTTPException(status_code=500, detail=f"Backtest failed: {e}") from e
 
     # Generate report
     report_md = generate_backtest_report(result)

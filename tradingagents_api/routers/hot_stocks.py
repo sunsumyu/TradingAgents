@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import logging
 from datetime import date
-from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -200,13 +199,14 @@ async def get_hot_stocks_panel(date_str: str | None = None):
     PG cache with daily TTL — hot stocks data only changes once per day.
     """
     from datetime import datetime
+
     from tradingagents.cache.manager import get_cache
 
     if date_str:
         try:
             target_date = datetime.strptime(date_str, "%Y-%m-%d").strftime("%Y-%m-%d")
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD") from exc
     else:
         target_date = date.today().strftime("%Y-%m-%d")
 

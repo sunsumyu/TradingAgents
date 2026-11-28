@@ -16,9 +16,8 @@ import json
 import logging
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
-from threading import Thread, Lock
+from threading import Lock, Thread
 
 from tradingagents.cache.manager import _get_pg_pool
 
@@ -102,13 +101,13 @@ def import_stock(bs_code: str, freq: str, pool) -> tuple[int, int]:
             try:
                 o = float(row[1]) if row[1] else 0
                 h = float(row[2]) if row[2] else 0
-                l = float(row[3]) if row[3] else 0
+                low = float(row[3]) if row[3] else 0
                 c = float(row[4]) if row[4] else 0
                 v = int(float(row[5])) if row[5] else 0
                 a = float(row[6]) if len(row) > 6 and row[6] else 0
                 if o == 0 and c == 0:
                     continue
-                bars.append({"date": row[0], "open": o, "high": h, "low": l, "close": c, "volume": v, "amount": a})
+                bars.append({"date": row[0], "open": o, "high": h, "low": low, "close": c, "volume": v, "amount": a})
             except (ValueError, IndexError):
                 continue
 
@@ -137,7 +136,7 @@ def import_stock(bs_code: str, freq: str, pool) -> tuple[int, int]:
                     inserted += 1
                     bars_count += len(day_bars)
             conn.commit()
-        except Exception as exc:
+        except Exception:
             conn.rollback()
         finally:
             pool.putconn(conn)
@@ -152,11 +151,11 @@ def worker(thread_id: int, tickers: list[str], freq: str, pool, state: dict):
     completed = set(state.get("completed", []))
     total_bars = state.get("total_bars", 0)
 
-    for i, bs_code in enumerate(tickers):
+    for _i, bs_code in enumerate(tickers):
         if bs_code in completed:
             continue
 
-        ticker = bs_code.split(".")[1]
+        bs_code.split(".")[1]
         days, bars = import_stock(bs_code, freq, pool)
 
         with _lock:

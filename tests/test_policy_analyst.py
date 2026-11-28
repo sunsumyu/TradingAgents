@@ -1,4 +1,3 @@
-import pytest
 
 
 def test_policy_analyst_importable():

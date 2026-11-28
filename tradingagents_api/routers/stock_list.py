@@ -61,4 +61,4 @@ async def get_stock_list(
         return await run_in_threadpool(_load)
     except Exception as exc:  # 网络/数据源异常 → 500，前端显示错误态
         logger.error("stock-list failed: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"全市场行情获取失败: {exc}")
+        raise HTTPException(status_code=500, detail=f"全市场行情获取失败: {exc}") from exc

@@ -9,10 +9,9 @@ from __future__ import annotations
 import csv
 import logging
 import os
-from typing import Annotated
 from datetime import datetime
+from typing import Annotated, Any
 
-import requests as _requests
 from .http_client import sina_client
 
 logger = logging.getLogger(__name__)
@@ -35,7 +34,7 @@ def _save_northbound_snapshot(date_str: str, hgt: float, sgt: float) -> None:
     path = _northbound_cache_path()
     existing: dict[str, tuple[str, str]] = {}
     if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             reader = csv.reader(f)
             next(reader, None)
             for row in reader:
@@ -56,7 +55,7 @@ def _load_northbound_history(n: int = 20) -> list[tuple[str, float, float]]:
     if not os.path.exists(path):
         return []
     rows: list[tuple[str, float, float]] = []
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         reader = csv.reader(f)
         next(reader, None)
         for row in reader:

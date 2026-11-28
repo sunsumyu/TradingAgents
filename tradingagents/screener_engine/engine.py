@@ -9,7 +9,6 @@ This is the deep module's main class. It provides three methods:
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from typing import Any
@@ -23,7 +22,6 @@ from .models import (
     FilterOperator,
     ScreenerResult,
     ScreenerTemplate,
-    SCREEN_FIELDS,
 )
 
 logger = logging.getLogger(__name__)

@@ -10,6 +10,7 @@ Functions:
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from datetime import datetime
 from typing import Any
@@ -67,10 +68,8 @@ def _sse_section(lines: list[str]) -> None:
 
         kcb_pe = "--"
         if kcb is not None:
-            try:
+            with contextlib.suppress(KeyError, TypeError):
                 kcb_pe = _num(kcb.loc["平均市盈率"])
-            except (KeyError, TypeError):
-                pass
 
         lines.append(
             f"  上交所 | {_get('上市股票', '股票')} | {_get('上市公司', '股票')} | "

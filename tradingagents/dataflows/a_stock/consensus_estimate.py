@@ -141,7 +141,7 @@ def get_consensus_estimate(ticker: str | None = None, page_size: int = 50) -> st
     )
     return "\n".join([
         f"# {title}",
-        f"# Source: 东财 datacenter RPT_WEB_RESPREDICT",
+        "# Source: 东财 datacenter RPT_WEB_RESPREDICT",
         f"# Retrieved: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         "",
         header,

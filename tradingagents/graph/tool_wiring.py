@@ -30,11 +30,9 @@ from tradingagents.agents.utils.agent_utils import (
     get_news,
     get_northbound_flow,
     get_prediction_markets,
-    get_profit_forecast,
     get_stock_data,
     get_verified_market_snapshot,
 )
-
 
 # ── Analyst tool registry ─────────────────────────────────────────────────────
 #

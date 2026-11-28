@@ -45,8 +45,8 @@ def get_survey_interaction(
         curr_date = datetime.now().strftime("%Y-%m-%d")
 
     ref_date = datetime.strptime(curr_date, "%Y-%m-%d")
-    date_1m_ago = (ref_date - timedelta(days=30)).strftime("%Y-%m-%d")
-    date_3m_ago = (ref_date - timedelta(days=90)).strftime("%Y-%m-%d")
+    (ref_date - timedelta(days=30)).strftime("%Y-%m-%d")
+    (ref_date - timedelta(days=90)).strftime("%Y-%m-%d")
     date_6m_ago = (ref_date - timedelta(days=180)).strftime("%Y-%m-%d")
 
     lines: list[str] = [

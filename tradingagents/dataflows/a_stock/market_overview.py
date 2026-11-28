@@ -20,11 +20,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import time
 from datetime import datetime
 from typing import Any
 
 from .http_client import default_client
+
 logger = logging.getLogger(__name__)
 
 # ── Vendor dispatch ──────────────────────────────────────────────────────────

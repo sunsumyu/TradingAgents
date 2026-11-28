@@ -80,14 +80,10 @@ def get_dividend_bonus(curr_date: str = "", market: str = "all", status: str = "
         序号 | 证券代码 | 证券简称 | 送股 | 转股 | 派息(元) | 收益 | 净资产 |
         公积金 | 未分配利润 | 预案公告日 | 股权登记日 | 除权除息日 | 方案进度
     """
-    import pandas as pd
 
     lines = ["# 增发送配"]
 
-    if curr_date:
-        ref_date = datetime.strptime(curr_date, "%Y-%m-%d")
-    else:
-        ref_date = datetime.now()
+    ref_date = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else datetime.now()
 
     lines.append(f"\n数据日期: {ref_date.strftime('%Y-%m-%d')}")
 

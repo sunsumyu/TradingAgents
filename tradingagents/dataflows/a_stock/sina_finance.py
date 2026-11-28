@@ -5,15 +5,13 @@ K-line fallback, financial statements (balance sheet, cashflow, income), and sto
 
 from __future__ import annotations
 
-import io
 import json as _json
 import logging
 import re as _re
-from typing import Annotated
 from datetime import datetime
+from typing import Annotated
 
 import pandas as pd
-import requests as _requests
 
 from .http_client import sina_client
 from .utils import get_prefix, normalize_ticker
@@ -133,7 +131,6 @@ def _get_financial_report_sina(
             return pd.DataFrame()
 
         # Build column-oriented DataFrame: 报告日 + each item_title as column
-        from collections import OrderedDict
         # Collect all unique item titles across periods
         all_titles: list[str] = []
         seen = set()

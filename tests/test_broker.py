@@ -10,8 +10,6 @@ import threading
 import time
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from tradingagents_api.runner.broker import (
     DEFAULT_DLQ,
     DEFAULT_DLX,

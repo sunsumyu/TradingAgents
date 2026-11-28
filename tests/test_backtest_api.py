@@ -16,7 +16,6 @@ from fastapi.testclient import TestClient
 from tradingagents.backtesting.engine import BacktestResult
 from tradingagents_api.server import app
 
-
 try:
     import pandas as pd
     _HAS_PANDAS = True

@@ -2,19 +2,16 @@
 
 from __future__ import annotations
 
-import numpy as np
 import pandas as pd
 import pytest
 
 from tradingagents.screener_engine import (
+    SCREEN_FIELDS,
     Filter,
     FilterOperator,
     ScreenerEngine,
     ScreenerResult,
-    ScreenerTemplate,
-    SCREEN_FIELDS,
 )
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Fixtures

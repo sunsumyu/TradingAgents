@@ -93,10 +93,7 @@ def get_research_reports(
         page_size: 返回条数
         window_days: 日期窗口长度
     """
-    if date:
-        end_dt = datetime.strptime(date[:10], "%Y-%m-%d")
-    else:
-        end_dt = datetime.now()
+    end_dt = datetime.strptime(date[:10], "%Y-%m-%d") if date else datetime.now()
     begin = (end_dt - timedelta(days=window_days)).strftime("%Y-%m-%d")
     end = end_dt.strftime("%Y-%m-%d")
 

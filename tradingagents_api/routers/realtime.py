@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -24,8 +25,8 @@ async def get_realtime_prices(request: RealtimePriceRequest) -> dict[str, Realti
     PG cache with 5s TTL — prevents redundant API calls when GUI polls
     the same tickers multiple times within a few seconds.
     """
+
     from tradingagents.cache.manager import get_cache
-    import time
 
     logger.info("HTTP realtime request for tickers: %s", request.tickers)
 
@@ -88,7 +89,5 @@ async def realtime_prices_ws(websocket: WebSocket):
         logger.info("WebSocket client disconnected (pushed %d times)", push_count)
     except Exception as exc:
         logger.debug("WebSocket ended: %s", exc)
-        try:
+        with contextlib.suppress(Exception):
             await websocket.close()
-        except Exception:
-            pass

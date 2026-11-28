@@ -8,15 +8,14 @@ from __future__ import annotations
 import io
 import logging
 import math
-from typing import Annotated
-from datetime import datetime
 from collections import Counter
+from datetime import datetime
+from typing import Annotated
 
 import pandas as pd
-import requests as _requests
 
 from .http_client import sina_client
-from .utils import _UA, normalize_ticker, is_historical, snapshot_notice
+from .utils import _UA, is_historical, normalize_ticker, snapshot_notice
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +59,7 @@ def get_profit_forecast(
 
         lines = [
             f"# Consensus EPS Forecast for {code} (A-stock)",
-            f"# Source: 同花顺 analyst consensus (direct HTTP)",
+            "# Source: 同花顺 analyst consensus (direct HTTP)",
             f"# Retrieved: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
             "",
         ]
@@ -163,7 +162,7 @@ def get_hot_stocks(
 
         lines = [
             f"# Hot Stocks with Topic Attribution ({curr_date})",
-            f"# Source: 同花顺 editorial (human-curated reason tags)",
+            "# Source: 同花顺 editorial (human-curated reason tags)",
             f"# Total: {len(rows)} stocks",
             "",
         ]

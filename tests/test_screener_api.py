@@ -16,8 +16,6 @@ from tradingagents_api.screener import (
     run_screener,
     run_template_screener,
 )
-from tradingagents_api.screener import _parse_query_with_llm
-
 
 # ── Stubs ────────────────────────────────────────────────────────────────────
 
@@ -204,6 +202,7 @@ class TestTemplateScreener:
 
     def test_known_template_runs_engine_pool(self, monkeypatch):
         import pandas as pd
+
         from tradingagents.screener_engine import ScreenerEngine
 
         pool = pd.DataFrame([
@@ -225,8 +224,9 @@ class TestTemplateScreener:
 class TestScreenerHTTPRoute:
     def test_template_id_routes_to_template_runner(self, monkeypatch):
         from fastapi.testclient import TestClient
-        from tradingagents_api.server import app
+
         from tradingagents_api.screener import ScreenerResponse
+        from tradingagents_api.server import app
 
         called = {}
 
@@ -243,8 +243,9 @@ class TestScreenerHTTPRoute:
 
     def test_query_routes_to_nl_runner(self, monkeypatch):
         from fastapi.testclient import TestClient
-        from tradingagents_api.server import app
+
         from tradingagents_api.screener import ScreenerResponse
+        from tradingagents_api.server import app
 
         called = {}
 
@@ -364,7 +365,8 @@ class TestRegexFallback:
 
     def test_preset_field_mapping(self):
         from tradingagents_api.screener import _parse_query_regex
-        fields = lambda q: {f.field for f in _parse_query_regex(q).filters}
+        def fields(q):
+            return {f.field for f in _parse_query_regex(q).filters}
         assert "northbound_flow" in fields("北向连续加仓且PE<20的消费股")
         assert "hot_stocks" in fields("高人气龙头股")
         assert "dragon_tiger" in fields("龙虎榜净买入前10")

@@ -20,11 +20,9 @@ defaulted to Hold regardless of the model's actual call (issues #78 / #80).
 from __future__ import annotations
 
 import re
-from typing import Tuple
-
 
 # Canonical, ordered 5-tier scale (most bullish to most bearish).
-RATINGS_5_TIER: Tuple[str, ...] = (
+RATINGS_5_TIER: tuple[str, ...] = (
     "Buy", "Overweight", "Hold", "Underweight", "Sell",
 )
 

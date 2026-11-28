@@ -7,24 +7,18 @@ import pytest
 
 from tradingagents.dataflows.a_stock.margin_trading import (
     build_margin_detail_data,
-    format_margin_detail_markdown,
-    get_margin_detail,
-    get_margin_detail_structured,
-    build_margin_market_stat_data,
-    format_margin_market_stat_markdown,
-    get_margin_market_stat,
-    get_margin_market_stat_structured,
     build_margin_industry_data,
+    build_margin_market_stat_data,
+    format_margin_detail_markdown,
     format_margin_industry_markdown,
-    get_margin_industry,
-    get_margin_industry_structured,
+    format_margin_market_stat_markdown,
 )
 from tradingagents_api.astock_features import (
-    _parse_margin_detail,
-    _parse_margin_market_stat,
-    _parse_margin_industry,
-    run_astock_feature,
     AstockFeatureRequest,
+    _parse_margin_detail,
+    _parse_margin_industry,
+    _parse_margin_market_stat,
+    run_astock_feature,
 )
 
 

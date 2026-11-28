@@ -6,10 +6,8 @@ Tests:
 """
 
 from unittest.mock import MagicMock
-import pytest
 
 from tradingagents.dataflows.a_stock.eastmoney import (
-    get_fund_flow,
     get_fund_flow_structured,
 )
 from tradingagents_api.chart_data.fetchers import fetch_fund_flow_data

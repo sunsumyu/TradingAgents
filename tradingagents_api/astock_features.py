@@ -22,8 +22,9 @@ Pydantic payloads land in tickets 5.02+.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime
-from typing import Any, Callable
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -682,10 +683,12 @@ def _parse_concept_blocks(
                 concepts = [t.strip() for t in m.group(1).split("/") if t.strip()]
                 continue
 
-            if not category or stripped.startswith("#") or ":" not in stripped and "|" not in stripped:
-                if not category or not re.match(r"^.+\s*[(:].*[:：]", stripped):
-                    # fallthrough attempt below handles "name (note): x%"
-                    pass
+            if not category or (
+                (stripped.startswith("#") or (":" not in stripped and "|" not in stripped))
+                and not re.match(r"^.+\s*[(:].*[:：]", stripped)
+            ):
+                # fallthrough attempt below handles "name (note): x%"
+                pass
 
             # Item line: "<name>[ (<note>)]: <change>%"
             m = re.match(r"^(.+?)(?:\s*\(([^)]+)\))?\s*[:：]\s*([+-]?[\d,.]+)%$", stripped)
@@ -4576,7 +4579,6 @@ def _parse_fund_purchase(
 
 def _parse_fund_sections(md: str) -> dict[str, Any]:
     """Parse sectioned fund markdown, retaining each table's source columns."""
-    import re
 
     sections: dict[str, list[dict[str, str]]] = {}
     current = "items"
@@ -4601,7 +4603,7 @@ def _parse_fund_sections(md: str) -> dict[str, Any]:
         while index < len(lines) and "|" in lines[index]:
             values = [part.strip() for part in lines[index].strip().strip("|").split("|")]
             if len(values) == len(headers):
-                sections.setdefault(current, []).append(dict(zip(headers, values)))
+                sections.setdefault(current, []).append(dict(zip(headers, values, strict=False)))
             index += 1
     return sections
 
@@ -5349,7 +5351,7 @@ def _parse_ipo_listing(
 
 
 
-def _parse_cn_quantity(raw: str) -> "float | None":
+def _parse_cn_quantity(raw: str) -> float | None:
     """解析带中文数量级的数值: "358.36亿"→元(×1e8), "594.48万"→×1e4, 逗号数字→原值。"""
     t = _clean_cell(raw)
     if t == "-":
@@ -5520,81 +5522,38 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
     from tradingagents.dataflows.a_stock import (
         get_balance_sheet,
         get_cashflow,
-        get_chip_distribution,
         get_chip_distribution_structured,
         get_concept_blocks,
-        get_dragon_tiger_board,
         get_dragon_tiger_board_structured,
         get_hot_stocks,
         get_income_statement,
         get_industry_comparison,
         get_insider_transactions,
         get_lockup_expiry,
-        get_northbound_flow,
         get_northbound_flow_structured,
         get_profit_forecast,
     )
-    # Phase 7 imports
-    from tradingagents.dataflows.a_stock.ipo_center import (
-        get_ipo_declaration,
-        get_ipo_listing,
+    from tradingagents.dataflows.a_stock.analyst_rating import (
+        get_analyst_rating,
     )
-    from tradingagents.dataflows.a_stock.margin_trading import (
-        get_margin_detail,
-        get_margin_detail_structured,
-        get_margin_market_stat,
-        get_margin_market_stat_structured,
-        get_margin_industry,
-        get_margin_industry_structured,
-    )
-    from tradingagents.dataflows.a_stock.investment_calendar import (
-        get_investment_calendar,
-    )
-    from tradingagents.dataflows.a_stock.eastmoney import (
-        get_seat_activity_analysis,
-        get_stock_activity_analysis,
-    )
+
     # Phase 9 imports
     from tradingagents.dataflows.a_stock.block_trade import (
         get_block_trade_detail,
         get_block_trade_industry,
         get_block_trade_market_stat,
     )
-    from tradingagents.dataflows.a_stock.dividend_bonus import (
-        get_dividend_bonus,
-    )
-    from tradingagents.dataflows.a_stock.earnings_forecast import (
-        get_earnings_forecast,
-        get_earnings_express,
+    from tradingagents.dataflows.a_stock.concerted_action import (
+        get_concerted_action,
     )
     from tradingagents.dataflows.a_stock.consensus_estimate import (
         get_consensus_estimate,
     )
-    from tradingagents.dataflows.a_stock.analyst_rating import (
-        get_analyst_rating,
-    )
-    from tradingagents.dataflows.a_stock.institutional_hold import (
-        get_institutional_hold,
-    )
-    from tradingagents.dataflows.a_stock.mootdx_client import (
-        get_insider_change_chart,
-    )
-    # TongDaXin reference data
-    from tradingagents.dataflows.a_stock.survey_reference import (
-        get_survey_interaction,
-        get_company_name_changes,
-        get_st_changes,
-    )
-    from tradingagents.dataflows.a_stock.tdx_reference import (
-        get_neeq_abnormal_trade,
-        get_hk_ipo,
-        get_us_ipo,
-    )
-    from tradingagents.dataflows.a_stock.fund_flow_ranking import get_board_fund_flow
-    from tradingagents.dataflows.a_stock.holder_structure import (
-        get_free_holders,
-        get_holder_increase,
-        get_holder_num,
+    from tradingagents.dataflows.a_stock.convert_bond import get_convert_bond_list
+
+    # Phase 17.05: 核心题材（东财 F10 CoreConception，实测核实）
+    from tradingagents.dataflows.a_stock.core_themes import (
+        get_core_themes,
     )
     from tradingagents.dataflows.a_stock.corporate_actions import (
         get_buyback,
@@ -5602,129 +5561,88 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
         get_pledge_market,
         get_pledge_stock,
     )
-    from tradingagents.dataflows.a_stock.convert_bond import get_convert_bond_list
-    from tradingagents.dataflows.a_stock.goodwill import (
-        get_goodwill_market,
-        get_goodwill_industry,
-        get_goodwill_stock,
-        get_goodwill_predict,
-        get_shareholder_meeting,
-    )
-    from tradingagents.dataflows.a_stock.stock_notices import get_stock_notices
-    from tradingagents.dataflows.a_stock.research_reports import get_research_reports
-    from tradingagents.dataflows.a_stock.futures_position import (
-        get_futures_position,
-    )
-    from tradingagents.dataflows.a_stock.market_stats import (
-        get_market_statistics,
-    )
-    # Phase 10: TongDaXin 数据菜单新模块
-    from tradingagents.dataflows.a_stock.fund_data import (
-        get_fund_purchase,
-        get_fund_announcement,
-        get_fund_scale,
-        get_fund_open_info,
-    )
-    from tradingagents.dataflows.a_stock.industry_chain import (
-        get_industry_chain_categories,
-        get_industry_chain_chains,
-        get_industry_chain_overview,
-    )
-    from tradingagents.dataflows.a_stock.industry_data import (
-        get_industry_list,
-        get_industry_detail,
-        get_industry_commodity,
-        get_industry_data_overview,
-    )
-    from tradingagents.dataflows.a_stock.macro_analysis import (
-        get_macro_gdp,
-        get_macro_cpi,
-        get_macro_pmi,
-        get_macro_overview,
-    )
-    # Phase 15.02: 再融资（增发/配股）+ 估值分析 + 高管持股（东财 datacenter，实测核实）
-    from tradingagents.dataflows.a_stock.refinancing import (
-        get_seo_detail,
-        get_rights_issue,
-    )
-    from tradingagents.dataflows.a_stock.stock_valuation import (
-        get_valuation_analysis,
-    )
-    from tradingagents.dataflows.a_stock.executive_hold import (
-        get_executive_hold,
-    )
+
     # Phase 16.01: 公司大事（重大合同/并购重组）（东财 datacenter，实测核实）
     from tradingagents.dataflows.a_stock.corporate_events import (
         get_major_contract,
         get_mna_activity,
     )
-    # Phase 16.02: 委托理财 + 预约披露（东财 datacenter，实测核实）
-    from tradingagents.dataflows.a_stock.wealth_mgmt import (
-        get_wealth_mgmt,
-        get_wealth_mgmt_stat,
-    )
     from tradingagents.dataflows.a_stock.disclosure_schedule import (
         get_disclosure_schedule,
     )
-    # Phase 16.03: 关联交易 + 期权龙虎榜（东财 datacenter，实测核实）
-    from tradingagents.dataflows.a_stock.related_parties import (
-        get_related_trade,
+    from tradingagents.dataflows.a_stock.dividend_bonus import (
+        get_dividend_bonus,
     )
-    from tradingagents.dataflows.a_stock.option_billboard import (
-        get_option_billboard,
+    from tradingagents.dataflows.a_stock.earnings_forecast import (
+        get_earnings_express,
+        get_earnings_forecast,
     )
-    # Phase 16.04: 转融通（个股出借明细/月度统计/费率）（东财 datacenter，实测核实）
-    from tradingagents.dataflows.a_stock.securities_lending import (
-        get_lending_detail,
-        get_lending_monthly,
-        get_lending_rate,
-    )
-    # Phase 17.01: 停复牌 + 公司证券投资（东财 datacenter，实测核实）
-    from tradingagents.dataflows.a_stock.suspend_resume import (
-        get_suspend_resume,
-    )
-    from tradingagents.dataflows.a_stock.stock_investment import (
-        get_stock_investment,
-    )
+
     # Phase 17.04: 业绩报表（实际披露业绩）（东财 datacenter，实测核实）
     from tradingagents.dataflows.a_stock.earnings_report import (
         get_earnings_report,
     )
-    # Phase 17.05: 核心题材（东财 F10 CoreConception，实测核实）
-    from tradingagents.dataflows.a_stock.core_themes import (
-        get_core_themes,
+    from tradingagents.dataflows.a_stock.eastmoney import (
+        get_seat_activity_analysis,
+        get_stock_activity_analysis,
     )
-    # Phase 17.06: 涨停板行情（东财 push2ex 五池，实测核实）
-    from tradingagents.dataflows.a_stock.limit_pools import (
-        get_limit_pool,
+    from tradingagents.dataflows.a_stock.executive_hold import (
+        get_executive_hold,
     )
-    # Phase 17.07: 千股千评（东财 datacenter，实测核实）
-    from tradingagents.dataflows.a_stock.stock_comment import (
-        get_stock_comment,
+
+    # Phase 10: TongDaXin 数据菜单新模块
+    from tradingagents.dataflows.a_stock.fund_data import (
+        get_fund_announcement,
+        get_fund_open_info,
+        get_fund_purchase,
+        get_fund_scale,
     )
-    from tradingagents.dataflows.a_stock.index_constituents import (
-        get_index_constituents,
+
+    # Phase 17.29: 资金流向历史（东财 push2his fflow daykline，实测核实）
+    from tradingagents.dataflows.a_stock.fund_flow_hist import (
+        get_board_fund_flow_hist,
+        get_market_fund_flow_hist,
+        get_stock_fund_flow_hist,
     )
-    from tradingagents.dataflows.a_stock.concerted_action import (
-        get_concerted_action,
+    from tradingagents.dataflows.a_stock.fund_flow_ranking import get_board_fund_flow
+    from tradingagents.dataflows.a_stock.futures_position import (
+        get_futures_position,
     )
+    from tradingagents.dataflows.a_stock.goodwill import (
+        get_goodwill_industry,
+        get_goodwill_market,
+        get_goodwill_predict,
+        get_goodwill_stock,
+        get_shareholder_meeting,
+    )
+
     # Phase 17.10: 股东/高管增减持排名（东财 gdggcg 域，实测核实）
     from tradingagents.dataflows.a_stock.holder_change_rank import (
         get_holder_change_rank,
     )
+
+    # Phase 17.36: 股东/高管增减持·市场概况（东财 gdggcg 域 GDSCTJ/GGSCTJ，实测核实）
+    from tradingagents.dataflows.a_stock.holder_change_summary import (
+        get_holder_change_summary,
+    )
+
+    # Phase 17.17: 股东户数排行（东财 gdhs 域 / RPT_HOLDERNUMLATEST，实测核实）
+    from tradingagents.dataflows.a_stock.holder_num_rank import (
+        get_holder_num_rank,
+    )
+    from tradingagents.dataflows.a_stock.holder_structure import (
+        get_free_holders,
+        get_holder_increase,
+        get_holder_num,
+    )
+
     # Phase 17.11: 沪深港通（东财 hsgt 域，实测核实）
     from tradingagents.dataflows.a_stock.hsgt_flow import (
         get_hsgt_deal_history,
         get_hsgt_north_netbuy,
         get_hsgt_top10,
     )
-    # Phase 17.12: 国家队 / 重要机构持股（东财 gjdcg 域，实测核实）
-    from tradingagents.dataflows.a_stock.national_hold import (
-        get_national_hold_industry,
-        get_national_hold_orgs,
-        get_national_hold_stocks,
-        get_national_hold_summary,
-    )
+
     # Phase 17.13/17.14: 沪深港通持股（东财 hsgtcg 域，实测核实）
     from tradingagents.dataflows.a_stock.hsgt_hold import (
         get_hsgt_board_rank,
@@ -5732,134 +5650,243 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
         get_hsgt_hold_org,
         get_hsgt_hold_south,
     )
+    from tradingagents.dataflows.a_stock.index_constituents import (
+        get_index_constituents,
+    )
+    from tradingagents.dataflows.a_stock.industry_chain import (
+        get_industry_chain_categories,
+        get_industry_chain_chains,
+        get_industry_chain_overview,
+    )
+    from tradingagents.dataflows.a_stock.industry_data import (
+        get_industry_commodity,
+        get_industry_data_overview,
+        get_industry_detail,
+        get_industry_list,
+    )
+
     # Phase 17.15: 机构持仓股（东财 zlsj 域 / RPT_MAIN_ORGHOLD，实测核实）
     from tradingagents.dataflows.a_stock.inst_hold_rank import (
         get_inst_hold_rank,
     )
-    # Phase 17.16: 限售解禁（东财 xsjj 域 / RPT_LIFT_STAGE 等，实测核实）
-    from tradingagents.dataflows.a_stock.share_lift import (
-        get_share_lift_calendar,
-        get_share_lift_detail,
-        get_share_lift_summary,
+    from tradingagents.dataflows.a_stock.institutional_hold import (
+        get_institutional_hold,
     )
-    # Phase 17.17: 股东户数排行（东财 gdhs 域 / RPT_HOLDERNUMLATEST，实测核实）
-    from tradingagents.dataflows.a_stock.holder_num_rank import (
-        get_holder_num_rank,
+    from tradingagents.dataflows.a_stock.investment_calendar import (
+        get_investment_calendar,
     )
+
+    # Phase 7 imports
+    from tradingagents.dataflows.a_stock.ipo_center import (
+        get_ipo_declaration,
+        get_ipo_listing,
+    )
+
     # Phase 17.18: 打新收益率（东财 RPTA_APP_IPOAPPLY，实测核实）
     from tradingagents.dataflows.a_stock.ipo_yield import (
         get_ipo_yield,
     )
-    # Phase 17.19: 宏观·银行货币（东财 cjsj 域 RPT_ECONOMY_*，实测核实）
-    from tradingagents.dataflows.a_stock.macro_money import (
-        get_macro_credit,
-        get_macro_rrr,
-        get_macro_supply,
-    )
-    # Phase 17.20: 机构调研明细（东财 RPT_ORG_SURVEY，实测核实）
-    from tradingagents.dataflows.a_stock.org_survey import (
-        get_org_survey,
-    )
-    # Phase 17.22: 宏观·增长与需求（东财 cjsj 域 RPT_ECONOMY_*，实测核实）
-    from tradingagents.dataflows.a_stock.macro_economy import (
-        get_macro_industrial,
-        get_macro_investment,
-        get_macro_retail,
-    )
-    # Phase 17.23: 宏观·对外经济（东财 cjsj 域 RPT_ECONOMY_*，实测核实）
-    from tradingagents.dataflows.a_stock.macro_external import (
-        get_macro_customs,
-        get_macro_reserves,
-    )
-    # Phase 17.24: 宏观·财政收支（东财 cjsj 域 RPT_ECONOMY_*，实测核实）
-    from tradingagents.dataflows.a_stock.macro_fiscal import (
-        get_macro_fiscal_income,
-        get_macro_tax,
-    )
-    # Phase 17.25: 宏观·景气与价格指数（东财 cjsj 域 RPT_ECONOMY_*，实测核实）
-    from tradingagents.dataflows.a_stock.macro_index import (
-        get_macro_boom_index,
-        get_macro_consumer_confidence,
-        get_macro_goods_index,
-    )
-    # Phase 17.26: 宏观·货币补充与外商直接投资（东财 cjsj 域，实测核实）
-    from tradingagents.dataflows.a_stock.macro_money import (
-        get_macro_forex_deposit,
-        get_macro_forex_loan,
-    )
-    from tradingagents.dataflows.a_stock.macro_external import (
-        get_macro_fdi,
-    )
-    # Phase 17.27: 宏观·房价指数（东财 cjsj 域 RPT_ECONOMY_HOUSE_PRICE，实测核实）
-    from tradingagents.dataflows.a_stock.macro_house import (
-        get_macro_house_price,
-    )
-    # Phase 17.28: 宏观·利率与国债收益率（东财 cjsj 域 RPTA_WEB_*，实测核实）
-    from tradingagents.dataflows.a_stock.macro_rates import (
-        get_macro_lpr,
-        get_macro_treasury_yield,
-    )
-    # Phase 17.29: 资金流向历史（东财 push2his fflow daykline，实测核实）
-    from tradingagents.dataflows.a_stock.fund_flow_hist import (
-        get_market_fund_flow_hist,
-        get_board_fund_flow_hist,
-        get_stock_fund_flow_hist,
-    )
-    # Phase 17.30: 成品油价格（东财 cjsj 域 RPTA_WEB_YJ_*，实测核实）
-    from tradingagents.dataflows.a_stock.oil_price import (
-        get_macro_oil_adjust,
-        get_macro_oil_price,
-    )
-    # Phase 17.31: 龙虎榜·机构与个股统计（东财 lhb 域，实测核实）
-    from tradingagents.dataflows.a_stock.lhb_stats import (
-        get_lhb_org_daily,
-        get_lhb_org_seat,
-        get_lhb_stock_statistic,
-    )
+
     # Phase 17.34: 龙虎榜·营业部统计（东财 lhb 域营业部维度，实测核实）
     from tradingagents.dataflows.a_stock.lhb_seat import (
         get_lhb_seat_daily,
         get_lhb_seat_return,
         get_lhb_seat_statistic,
     )
-    # Phase 17.34: 个股融资融券历史（东财 rzrq 域个股维度，实测核实）
-    from tradingagents.dataflows.a_stock.margin_stock_hist import (
-        get_margin_stock_hist,
+
+    # Phase 17.31: 龙虎榜·机构与个股统计（东财 lhb 域，实测核实）
+    from tradingagents.dataflows.a_stock.lhb_stats import (
+        get_lhb_org_daily,
+        get_lhb_org_seat,
+        get_lhb_stock_statistic,
     )
+
+    # Phase 17.06: 涨停板行情（东财 push2ex 五池，实测核实）
+    from tradingagents.dataflows.a_stock.limit_pools import (
+        get_limit_pool,
+    )
+    from tradingagents.dataflows.a_stock.macro_analysis import (
+        get_macro_cpi,
+        get_macro_gdp,
+        get_macro_overview,
+        get_macro_pmi,
+    )
+
+    # Phase 17.22: 宏观·增长与需求（东财 cjsj 域 RPT_ECONOMY_*，实测核实）
+    from tradingagents.dataflows.a_stock.macro_economy import (
+        get_macro_industrial,
+        get_macro_investment,
+        get_macro_retail,
+    )
+
+    # Phase 17.23: 宏观·对外经济（东财 cjsj 域 RPT_ECONOMY_*，实测核实）
+    from tradingagents.dataflows.a_stock.macro_external import (
+        get_macro_customs,
+        get_macro_fdi,
+        get_macro_reserves,
+    )
+
+    # Phase 17.24: 宏观·财政收支（东财 cjsj 域 RPT_ECONOMY_*，实测核实）
+    from tradingagents.dataflows.a_stock.macro_fiscal import (
+        get_macro_fiscal_income,
+        get_macro_tax,
+    )
+
+    # Phase 17.27: 宏观·房价指数（东财 cjsj 域 RPT_ECONOMY_HOUSE_PRICE，实测核实）
+    from tradingagents.dataflows.a_stock.macro_house import (
+        get_macro_house_price,
+    )
+
+    # Phase 17.25: 宏观·景气与价格指数（东财 cjsj 域 RPT_ECONOMY_*，实测核实）
     # Phase 17.34: 宏观·PPI（东财 cjsj 域 RPT_ECONOMY_PPI，实测核实）
     from tradingagents.dataflows.a_stock.macro_index import (
+        get_macro_boom_index,
+        get_macro_consumer_confidence,
+        get_macro_goods_index,
         get_macro_ppi,
     )
+
+    # Phase 17.19: 宏观·银行货币（东财 cjsj 域 RPT_ECONOMY_*，实测核实）
+    # Phase 17.26: 宏观·货币补充与外商直接投资（东财 cjsj 域，实测核实）
+    from tradingagents.dataflows.a_stock.macro_money import (
+        get_macro_credit,
+        get_macro_forex_deposit,
+        get_macro_forex_loan,
+        get_macro_rrr,
+        get_macro_supply,
+    )
+
+    # Phase 17.28: 宏观·利率与国债收益率（东财 cjsj 域 RPTA_WEB_*，实测核实）
+    from tradingagents.dataflows.a_stock.macro_rates import (
+        get_macro_lpr,
+        get_macro_treasury_yield,
+    )
+
     # Phase 17.35: 融资融券·板块区间明细（东财 rzrq 域 RPTA_WEB_BKQJYMXN，实测核实）
     from tradingagents.dataflows.a_stock.margin_board_interval import (
         get_margin_board_interval,
     )
-    # Phase 17.35: 全国股票交易统计月度（东财 cjsj 域 RPT_ECONOMY_STOCK_STATISTICS，实测核实）
-    from tradingagents.dataflows.a_stock.stock_trade_statistic import (
-        get_stock_trade_statistic,
-    )
-    # Phase 17.35: 个股资金流排名（东财 push2 clist，实测核实 + IP 直连降级）
-    from tradingagents.dataflows.a_stock.stock_fund_flow_rank import (
-        get_stock_fund_flow_rank,
-    )
+
     # Phase 17.36: 融资融券·市场历史（东财 rzrq 域 RPTA_WEB_RZRQ_LSSH，实测核实）
     from tradingagents.dataflows.a_stock.margin_market_hist import (
         get_margin_market_hist,
     )
-    # Phase 17.36: 股东/高管增减持·市场概况（东财 gdggcg 域 GDSCTJ/GGSCTJ，实测核实）
-    from tradingagents.dataflows.a_stock.holder_change_summary import (
-        get_holder_change_summary,
+
+    # Phase 17.34: 个股融资融券历史（东财 rzrq 域个股维度，实测核实）
+    from tradingagents.dataflows.a_stock.margin_stock_hist import (
+        get_margin_stock_hist,
     )
-    # Phase 17.37: 十大股东（东财 F10 RPT_F10_EH_HOLDERS，实测核实）
-    from tradingagents.dataflows.a_stock.top_holders import (
-        get_top_holders,
+    from tradingagents.dataflows.a_stock.market_stats import (
+        get_market_statistics,
     )
+    from tradingagents.dataflows.a_stock.mootdx_client import (
+        get_insider_change_chart,
+    )
+
+    # Phase 17.12: 国家队 / 重要机构持股（东财 gjdcg 域，实测核实）
+    from tradingagents.dataflows.a_stock.national_hold import (
+        get_national_hold_industry,
+        get_national_hold_orgs,
+        get_national_hold_stocks,
+        get_national_hold_summary,
+    )
+
+    # Phase 17.30: 成品油价格（东财 cjsj 域 RPTA_WEB_YJ_*，实测核实）
+    from tradingagents.dataflows.a_stock.oil_price import (
+        get_macro_oil_adjust,
+        get_macro_oil_price,
+    )
+    from tradingagents.dataflows.a_stock.option_billboard import (
+        get_option_billboard,
+    )
+
+    # Phase 17.20: 机构调研明细（东财 RPT_ORG_SURVEY，实测核实）
+    from tradingagents.dataflows.a_stock.org_survey import (
+        get_org_survey,
+    )
+
+    # Phase 15.02: 再融资（增发/配股）+ 估值分析 + 高管持股（东财 datacenter，实测核实）
+    from tradingagents.dataflows.a_stock.refinancing import (
+        get_rights_issue,
+        get_seo_detail,
+    )
+
+    # Phase 16.03: 关联交易 + 期权龙虎榜（东财 datacenter，实测核实）
+    from tradingagents.dataflows.a_stock.related_parties import (
+        get_related_trade,
+    )
+    from tradingagents.dataflows.a_stock.research_reports import get_research_reports
+
+    # Phase 16.04: 转融通（个股出借明细/月度统计/费率）（东财 datacenter，实测核实）
+    from tradingagents.dataflows.a_stock.securities_lending import (
+        get_lending_detail,
+        get_lending_monthly,
+        get_lending_rate,
+    )
+
+    # Phase 17.16: 限售解禁（东财 xsjj 域 / RPT_LIFT_STAGE 等，实测核实）
+    from tradingagents.dataflows.a_stock.share_lift import (
+        get_share_lift_calendar,
+        get_share_lift_detail,
+        get_share_lift_summary,
+    )
+
+    # Phase 17.07: 千股千评（东财 datacenter，实测核实）
+    from tradingagents.dataflows.a_stock.stock_comment import (
+        get_stock_comment,
+    )
+
+    # Phase 17.35: 个股资金流排名（东财 push2 clist，实测核实 + IP 直连降级）
+    from tradingagents.dataflows.a_stock.stock_fund_flow_rank import (
+        get_stock_fund_flow_rank,
+    )
+    from tradingagents.dataflows.a_stock.stock_info_panel import (
+        get_stock_info_panel,
+    )
+    from tradingagents.dataflows.a_stock.stock_investment import (
+        get_stock_investment,
+    )
+    from tradingagents.dataflows.a_stock.stock_notices import get_stock_notices
+
+    # Phase 17.35: 全国股票交易统计月度（东财 cjsj 域 RPT_ECONOMY_STOCK_STATISTICS，实测核实）
+    from tradingagents.dataflows.a_stock.stock_trade_statistic import (
+        get_stock_trade_statistic,
+    )
+    from tradingagents.dataflows.a_stock.stock_valuation import (
+        get_valuation_analysis,
+    )
+
+    # TongDaXin reference data
+    from tradingagents.dataflows.a_stock.survey_reference import (
+        get_company_name_changes,
+        get_st_changes,
+        get_survey_interaction,
+    )
+
+    # Phase 17.01: 停复牌 + 公司证券投资（东财 datacenter，实测核实）
+    from tradingagents.dataflows.a_stock.suspend_resume import (
+        get_suspend_resume,
+    )
+    from tradingagents.dataflows.a_stock.tdx_reference import (
+        get_hk_ipo,
+        get_neeq_abnormal_trade,
+        get_us_ipo,
+    )
+
     # Phase 17.68: 大笔成交复盘（腾讯 T-1 分笔归档，实测核实）
     from tradingagents.dataflows.a_stock.tick_trades import (
         get_tick_big_trades,
     )
-    from tradingagents.dataflows.a_stock.stock_info_panel import (
-        get_stock_info_panel,
+
+    # Phase 17.37: 十大股东（东财 F10 RPT_F10_EH_HOLDERS，实测核实）
+    from tradingagents.dataflows.a_stock.top_holders import (
+        get_top_holders,
+    )
+
+    # Phase 16.02: 委托理财 + 预约披露（东财 datacenter，实测核实）
+    from tradingagents.dataflows.a_stock.wealth_mgmt import (
+        get_wealth_mgmt,
+        get_wealth_mgmt_stat,
     )
 
     def _call_chip(ticker: str, date: str, p: dict[str, Any]):
@@ -5919,6 +5946,7 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
         return get_ipo_listing(date)
 
     def _call_margin_detail(ticker: str, date: str, p: dict[str, Any]) -> Any:
+        # 函数内延迟导入：保持从 margin_trading 模块属性现读，monkeypatch 可替换
         from tradingagents.dataflows.a_stock.margin_trading import get_margin_detail_structured
         return get_margin_detail_structured(market=str(p.get("market", "sh")), curr_date=date)
 
@@ -6788,7 +6816,7 @@ def _build_feature_table() -> dict[str, dict[str, Any]]:
                 lines.append(f"- {s}")
         history = data.get("history", [])
         if history:
-            lines.append(f"\n## 近期走势\n")
+            lines.append("\n## 近期走势\n")
             for h in history[:10]:
                 lines.append(f"- {h}")
         return "\n".join(lines)

@@ -36,9 +36,9 @@ async def post_astock_feature(request: AstockFeatureRequest):
     try:
         return await run_in_threadpool(run_astock_feature, request)
     except UnknownFeatureError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/api/stock-info/{ticker}")
@@ -54,4 +54,4 @@ async def get_stock_info(ticker: str):
     try:
         return await run_in_threadpool(_load)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e

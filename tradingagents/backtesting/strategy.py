@@ -6,6 +6,7 @@ into a concrete ``akquant.Strategy`` subclass that can be backtested.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 
 logger = logging.getLogger(__name__)
@@ -16,10 +17,10 @@ def _get_strategy_base():
     try:
         import akquant as aq
         return aq.Strategy
-    except ImportError:
+    except ImportError as exc:
         raise ImportError(
             "akquant is not installed. Install with: pip install akquant"
-        )
+        ) from exc
 
 
 class AgentDecisionStrategy:
@@ -124,10 +125,8 @@ def create_strategy_class(decision: str, ticker: str, holding_days: int = 5):
                 if self.get_position() > 0:
                     self.close_position()
                 elif self.get_position() == 0 and self._bar_count <= 1:
-                    try:
+                    with contextlib.suppress(AttributeError):
                         self.sell(bar.close, percent=0.95)
-                    except AttributeError:
-                        pass
                 elif self._bar_count >= self.holding_days and self.get_position() < 0:
                     self.close_position()
 

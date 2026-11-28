@@ -1,7 +1,6 @@
 # tests/test_astock_integration.py
-import pytest
-from tradingagents.markets.detector import detect_market_type
 from tradingagents.graph.analyst_execution import build_analyst_execution_plan
+from tradingagents.markets.detector import detect_market_type
 
 
 def test_full_astock_pipeline_config():

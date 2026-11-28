@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Callable, Optional
 
 import requests
 
@@ -36,7 +35,7 @@ class HttpClient:
         retries: int = 3,
         backoff: float = 1.0,
         bypass_proxy: bool = True,
-        headers: Optional[dict] = None,
+        headers: dict | None = None,
     ):
         self.timeout = timeout
         self.retries = retries
@@ -47,15 +46,15 @@ class HttpClient:
     def get(
         self,
         url: str,
-        params: Optional[dict] = None,
-        headers: Optional[dict] = None,
-        timeout: Optional[int] = None,
+        params: dict | None = None,
+        headers: dict | None = None,
+        timeout: int | None = None,
     ) -> requests.Response:
         """Make a GET request with retry and proxy bypass."""
         merged_headers = {**self.headers, **(headers or {})}
         merged_timeout = timeout or self.timeout
 
-        last_exc: Optional[Exception] = None
+        last_exc: Exception | None = None
         for attempt in range(1, self.retries + 1):
             try:
                 if self.bypass_proxy:
@@ -91,9 +90,9 @@ class HttpClient:
     def get_json(
         self,
         url: str,
-        params: Optional[dict] = None,
-        headers: Optional[dict] = None,
-        timeout: Optional[int] = None,
+        params: dict | None = None,
+        headers: dict | None = None,
+        timeout: int | None = None,
     ) -> dict:
         """Make a GET request and return JSON response."""
         resp = self.get(url, params=params, headers=headers, timeout=timeout)

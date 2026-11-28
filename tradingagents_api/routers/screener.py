@@ -20,7 +20,6 @@ async def post_screener(request: ScreenerRequest):
     Translates a Chinese NL query into structured filters via the quick LLM,
     then executes those filters against A-stock data and returns ranked results.
     """
-    from tradingagents.default_config import DEFAULT_CONFIG
     from ..runner.config_builder import build_screener_config
 
     try:
@@ -38,4 +37,4 @@ async def post_screener(request: ScreenerRequest):
         )
     except Exception as exc:
         logger.error("Screener failed: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Screener failed: {exc}")
+        raise HTTPException(status_code=500, detail=f"Screener failed: {exc}") from exc

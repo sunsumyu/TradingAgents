@@ -5,9 +5,9 @@ types validated), list/filter, enable/disable, delete, trigger history,
 and quote-driven checks. Storage is isolated to a temp SQLite file.
 """
 
-import pytest
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tradingagents_api import alerts as alerts_service
@@ -119,7 +119,7 @@ class TestAlertChecking:
         assert history[0]["value"] == 1850.0
 
     def test_indicator_below_with_values(self, client):
-        alert = client.post("/api/alerts", json={
+        client.post("/api/alerts", json={
             "ticker": "600519", "condition": "indicator_below",
             "threshold": 30.0, "indicator": "RSI", "message": "超卖",
         }).json()
@@ -159,7 +159,7 @@ class TestAlertChecking:
     def test_cross_above_arms_then_triggers_across_calls(self, client):
         """Cross detection works across separate stateless check calls —
         baselines round-trip through the store."""
-        alert = client.post("/api/alerts", json={
+        client.post("/api/alerts", json={
             "ticker": "600519", "condition": "cross_above",
             "indicator": "MA20",
         }).json()

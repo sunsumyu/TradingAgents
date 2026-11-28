@@ -165,7 +165,8 @@ def get_stock_fund_flow_rank(sort: str = "main", order: str = "desc", page_size:
     # 客户端排序兜底：部分 push2 CDN 节点实测会忽略 fid/po 返回默认排序
     # （2026-11-15 同参数两次请求分别得到 f62 序 / 未排序页），本地按 fid 值
     # 重排保证输出确定性；缺失值（停牌等）排尾。
-    missing_tail = (lambda r0: _num(r0.get(fid)) is None)
+    def missing_tail(r0):
+        return (_num(r0.get(fid)) is None)
     rows.sort(key=lambda r0: _num(r0.get(fid)) if _num(r0.get(fid)) is not None else 0.0,
               reverse=(po == 1))
     rows.sort(key=missing_tail)

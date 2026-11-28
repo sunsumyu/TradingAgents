@@ -6,6 +6,7 @@ avoiding lock contention between concurrent requests.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import time
@@ -306,8 +307,6 @@ class CacheManager:
     def close(self) -> None:
         """Close all database connections."""
         for conn in self._connections.values():
-            try:
+            with contextlib.suppress(Exception):
                 conn.close()
-            except Exception:
-                pass
         self._connections.clear()

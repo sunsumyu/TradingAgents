@@ -5,12 +5,11 @@ from __future__ import annotations
 import json
 import logging
 import time
-from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Query
 from starlette.concurrency import run_in_threadpool
 
-from tradingagents.cache import get_cache, clear_cache, _CACHE_DIR
+from tradingagents.cache import _CACHE_DIR, clear_cache, get_cache
 from tradingagents.cache.manager import _get_pg_pool
 
 from ..schemas import CacheClearRequest
@@ -69,9 +68,9 @@ def _query_history(data_type: str, ticker: str, date: str, limit: int) -> dict:
         conn.rollback()
         if _is_statement_timeout(exc):
             logger.warning("History query timed out: %s", exc)
-            raise HTTPException(status_code=503, detail="历史查询超时，请缩小查询范围（指定日期或 ticker）后重试")
+            raise HTTPException(status_code=503, detail="历史查询超时，请缩小查询范围（指定日期或 ticker）后重试") from exc
         logger.warning("History query failed: %s", exc)
-        raise HTTPException(status_code=500, detail=f"历史查询失败: {exc}")
+        raise HTTPException(status_code=500, detail=f"历史查询失败: {exc}") from exc
     finally:
         pool.putconn(conn)
 
@@ -115,9 +114,9 @@ def _query_history_types() -> dict:
             raise HTTPException(
                 status_code=503,
                 detail="归档数据量过大，类型统计查询超时（data_history 表很大）",
-            )
+            ) from exc
         logger.warning("History types query failed: %s", exc)
-        raise HTTPException(status_code=500, detail=f"查询失败: {exc}")
+        raise HTTPException(status_code=500, detail=f"查询失败: {exc}") from exc
     finally:
         pool.putconn(conn)
 

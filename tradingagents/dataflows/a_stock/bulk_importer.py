@@ -34,7 +34,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 import sys
 import time
 from datetime import datetime, timedelta
@@ -104,9 +103,13 @@ def get_all_astock_codes() -> list[str]:
                 break
             for item in data:
                 code = item.get("code", "")
-                if code and len(code) == 6 and code.isdigit():
-                    if code[0] in ("0", "3", "6"):  # Shanghai + Shenzhen only
-                        all_codes.append(code)
+                if (
+                    code
+                    and len(code) == 6
+                    and code.isdigit()
+                    and code[0] in ("0", "3", "6")  # Shanghai + Shenzhen only
+                ):
+                    all_codes.append(code)
             if len(data) < page_size:
                 break
             page += 1
@@ -130,7 +133,7 @@ def load_progress() -> dict:
     if not PROGRESS_FILE.exists():
         return {"completed_stocks": [], "current_stock": None, "total_bars": 0, "total_days": 0}
     try:
-        with open(PROGRESS_FILE, "r") as f:
+        with open(PROGRESS_FILE) as f:
             return json.load(f)
     except Exception:
         return {"completed_stocks": [], "current_stock": None, "total_bars": 0, "total_days": 0}
@@ -219,6 +222,7 @@ def fetch_sina_60min(code: str, datalen: int = 2000) -> list[dict] | None:
     symbol = f"{prefix}{code}"
     url = f"{_SINA_URL}/var%20_{symbol}=/CN_MarketDataService.getKLineData"
     params = {"symbol": symbol, "scale": "60", "ma": "no", "datalen": str(datalen)}
+    import requests
 
     session = requests.Session()
     session.trust_env = False

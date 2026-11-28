@@ -12,12 +12,12 @@ Pins:
   * a year that fails after 4 attempts is excluded and marks partial.
 """
 import sys
-import time as _time
 from types import SimpleNamespace
 
 sys.path.insert(0, r"F:\chain\TradingAgents")
-from tradingagents.dataflows.a_stock import baostock_importer as imp
 import baostock
+
+from tradingagents.dataflows.a_stock import baostock_importer as imp
 
 # The 4-attempt retry loop sleeps 10+20+30+60s on a failing year — neutralize.
 imp.time = SimpleNamespace(sleep=lambda s: None)

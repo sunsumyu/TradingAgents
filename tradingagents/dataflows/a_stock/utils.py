@@ -5,15 +5,13 @@ Ticker normalization, market detection, date helpers, and common constants.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
 import logging
-import os
 import re
+from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
 import requests as _requests
 
-from ..errors import NoMarketDataError
 from ..utils import safe_ticker_component
 
 logger = logging.getLogger(__name__)
@@ -151,8 +149,8 @@ def _build_name_code_map() -> tuple[dict[str, str], dict[str, str]]:
                 c2n[code] = clean_name
     except Exception as e:
         raise ValueError(
-            "无法通过 mootdx 解析股票名称（通达信服务暂时不可达）：%s。"
-            "请稍后重试，或直接输入 6 位股票代码。" % e
+            f"无法通过 mootdx 解析股票名称（通达信服务暂时不可达）：{e}。"
+            "请稍后重试，或直接输入 6 位股票代码。"
         ) from e
 
     _name_to_code = n2c
@@ -330,12 +328,16 @@ def resolve_dateonly_bars(bars: list[dict], data_type: str) -> tuple[list[dict],
         n = len(idxs)
         if n == len(grid):
             for pos, i in enumerate(idxs):
-                b = dict(out[i]); b["date"] = f"{day} {grid[pos]}:00"
-                out[i] = b; resolved += 1
+                b = dict(out[i])
+                b["date"] = f"{day} {grid[pos]}:00"
+                out[i] = b
+                resolved += 1
         else:
             # rare partial day: spread bars proportionally across the grid
             for pos, i in enumerate(idxs):
                 g = grid[round(pos * (len(grid) - 1) / max(n - 1, 1))]
-                b = dict(out[i]); b["date"] = f"{day} {g}:00"
-                out[i] = b; resolved += 1
+                b = dict(out[i])
+                b["date"] = f"{day} {g}:00"
+                out[i] = b
+                resolved += 1
     return out, resolved

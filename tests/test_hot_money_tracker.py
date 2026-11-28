@@ -1,4 +1,3 @@
-import pytest
 
 
 def test_hot_money_tracker_importable():

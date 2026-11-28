@@ -17,6 +17,7 @@ import pandas as pd
 import pytest
 
 from tradingagents.chart_engine import (
+    TIMEFRAME_REGISTRY,
     ChartEngine,
     ChartState,
     Drawing,
@@ -25,14 +26,9 @@ from tradingagents.chart_engine import (
     IndicatorDef,
     IndicatorResult,
     LineStyle,
-    OHLCVBar,
-    Quote,
-    Signal,
     SignalType,
     Timeframe,
-    TIMEFRAME_REGISTRY,
 )
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Fixtures
@@ -204,12 +200,12 @@ class TestIndicatorComputation:
         assert "mid" in result.data
         assert "lower" in result.data
         # Upper > mid > lower (on average)
-        valid = [(u, m, l) for u, m, l in zip(
-            result.data["upper"], result.data["mid"], result.data["lower"]
-        ) if all(v is not None for v in (u, m, l))]
+        valid = [(u, m, lo) for u, m, lo in zip(
+            result.data["upper"], result.data["mid"], result.data["lower"], strict=False
+        ) if all(v is not None for v in (u, m, lo))]
         if valid:
-            u, m, l = valid[-1]
-            assert u >= m >= l
+            u, m, lo = valid[-1]
+            assert u >= m >= lo
 
     def test_sar_produces_output(self, engine, sample_ohlcv):
         result = engine.compute_indicator(sample_ohlcv, "SAR")

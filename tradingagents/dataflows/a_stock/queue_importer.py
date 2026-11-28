@@ -19,26 +19,16 @@ from __future__ import annotations
 
 import argparse
 import logging
-import os
-import signal
-import sys
 import time
-from datetime import datetime
-from pathlib import Path
 
 import baostock as bs
-import psycopg2
 from psycopg2.extras import execute_values
 
 from tradingagents.cache.manager import _get_pg_pool
 from tradingagents.dataflows.a_stock.baostock_importer import (
     INTERVAL_MAP,
-    START_DATE,
-    END_DATE,
-    bs_code_to_ticker,
     _fetch_bars_chunked,
     bs_login,
-    bs_reconnect,
 )
 
 logger = logging.getLogger(__name__)
@@ -119,30 +109,29 @@ def reset_failed_tasks(cur, data_type: str):
 
 def worker(conn, pool, ticker: str, data_type: str, freq: str) -> tuple[str, int]:
     """Worker function: fetch bars for one stock and write to PG.
-    
+
     Returns (status, bars_count).
     """
-    import baostock as bs
-    
+
     try:
         # Login in worker process
         lg = bs.login()
         if lg.error_code != '0':
             return TASK_FAILED, 0
-        
+
         # Fetch bars
         bars, partial = _fetch_bars_chunked(ticker, freq)
-        
+
         if not bars:
             bs.logout()
             return TASK_FAILED, 0
-        
+
         # Write to PG
         by_date = {}
         for bar in bars:
             td = bar["date"][:10]
             by_date.setdefault(td, []).append(bar)
-        
+
         conn = pool.getconn()
         written = False
         try:
@@ -171,16 +160,16 @@ def worker(conn, pool, ticker: str, data_type: str, freq: str) -> tuple[str, int
             logger.error("PG write failed %s/%s: %s", ticker, data_type, exc)
         finally:
             pool.putconn(conn)
-        
+
         bs.logout()
-        
+
         if not written:
             return TASK_FAILED, 0
-        
+
         if partial:
             return TASK_PARTIAL, len(bars)
         return TASK_OK, len(bars)
-        
+
     except Exception as exc:
         logger.error("Worker failed %s/%s: %r", ticker, data_type, exc)
         return TASK_FAILED, 0
@@ -188,12 +177,11 @@ def worker(conn, pool, ticker: str, data_type: str, freq: str) -> tuple[str, int
 
 def run_scheduler(interval: str, pool, max_workers: int = 4, batch_size: int = 50):
     """Main scheduler: manages worker pool and task distribution."""
-    from multiprocessing import Process, Pipe
-    
+
     data_type = INTERVAL_MAP[interval][0]
-    
+
     logger.info(f"Starting scheduler for {data_type} with {max_workers} workers")
-    
+
     while True:
         # Get pending tasks
         conn = pool.getconn()
@@ -202,7 +190,7 @@ def run_scheduler(interval: str, pool, max_workers: int = 4, batch_size: int = 5
                 tasks = get_pending_tasks(cur, interval, batch_size)
         finally:
             pool.putconn(conn)
-        
+
         if not tasks:
             # Check if there are failed tasks to retry
             conn = pool.getconn()
@@ -220,7 +208,7 @@ def run_scheduler(interval: str, pool, max_workers: int = 4, batch_size: int = 5
             finally:
                 pool.putconn(conn)
             continue
-        
+
         # Process tasks in batches
         for ticker, dt in tasks:
             # Claim task
@@ -231,10 +219,10 @@ def run_scheduler(interval: str, pool, max_workers: int = 4, batch_size: int = 5
                     conn.commit()
             finally:
                 pool.putconn(conn)
-            
+
             # Run worker
             status, bars = worker(None, pool, ticker, dt, interval)
-            
+
             # Update task status
             conn = pool.getconn()
             try:
@@ -243,9 +231,9 @@ def run_scheduler(interval: str, pool, max_workers: int = 4, batch_size: int = 5
                     conn.commit()
             finally:
                 pool.putconn(conn)
-            
+
             logger.info(f"{ticker}: {status} ({bars} bars)")
-            
+
             # Rate limit
             time.sleep(0.1)
 
@@ -261,7 +249,7 @@ def main():
     parser.add_argument("--init", action="store_true",
                        help="Initialize task queue from PG stock list")
     args = parser.parse_args()
-    
+
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
@@ -270,17 +258,17 @@ def main():
             logging.FileHandler("queue_importer.log", encoding="utf-8"),
         ],
     )
-    
+
     intervals = [i.strip() for i in args.intervals.split(",") if i.strip()]
     pool = _get_pg_pool()
-    
+
     # Login to get ticker list
     if args.init:
         bs_login()
         from tradingagents.dataflows.a_stock.baostock_importer import get_all_tickers_bs
         tickers = get_all_tickers_bs()
         logger.info(f"Found {len(tickers)} tickers")
-        
+
         conn = pool.getconn()
         try:
             with conn.cursor() as cur:
@@ -291,7 +279,7 @@ def main():
         finally:
             pool.putconn(conn)
         return
-    
+
     # Run scheduler for each interval
     for interval in intervals:
         run_scheduler(interval, pool, args.workers, args.batch_size)

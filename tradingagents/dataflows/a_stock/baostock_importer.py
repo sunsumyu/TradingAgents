@@ -22,10 +22,9 @@ from __future__ import annotations
 
 import argparse
 import atexit
-import errno
+import contextlib
 import json
 import logging
-import os
 import select as _select
 import signal
 import socket
@@ -33,10 +32,10 @@ import sys
 import threading
 import time
 import zlib
-from datetime import datetime
 from pathlib import Path
 
 import baostock as bs
+
 from tradingagents.cache.manager import _get_pg_pool
 from tradingagents.dataflows.a_stock.worker_runtime import (
     AlreadyRunning,
@@ -240,7 +239,6 @@ class _BaostockSocketGuard:
         'connect succeeds but stream never fills' case — select.select
         enforces a true wall.
         """
-        import select as _select
         sock = self._sock
         rlist, _, _ = _select.select([sock], [], [], self.RECV_TIMEOUT)
         if not rlist:
@@ -310,10 +308,8 @@ def _force_close_socket() -> None:
         import baostock.common.context as _ctx
         sock = getattr(_ctx, "default_socket", None)
         if sock is not None:
-            try:
+            with contextlib.suppress(Exception):
                 sock.close()
-            except Exception:
-                pass
     except Exception:
         pass
 
@@ -326,10 +322,9 @@ def _install_patched_send_msg() -> None:
     connection produces silent infinite busy-loops. This version raises so
     callers (and our retry logic) can see failures, and bounds every cycle.
     """
-    import baostock.util.socketutil as sockutil
     import baostock.common.contants as cons
     import baostock.common.context as bctx
-    import zlib
+    import baostock.util.socketutil as sockutil
 
     if getattr(sockutil, "_ta_patched", False):
         return
@@ -337,7 +332,7 @@ def _install_patched_send_msg() -> None:
     def _send_msg(msg):
         if not hasattr(bctx, "default_socket"):
             raise ConnectionError("BaoStock socket not initialized (not logged in)")
-        sock_ = getattr(bctx, "default_socket")
+        sock_ = bctx.default_socket
         msg = msg + "\n"
         sock_.send(bytes(msg, encoding="utf-8"))
         receive = b""
@@ -385,7 +380,7 @@ def _apply_socket_guard() -> None:
         _ctx.default_socket = _BaostockSocketGuard(sock)
 
 
-def _bs_login_guarded(timeout: float = 60) -> "object":
+def _bs_login_guarded(timeout: float = 60) -> object:
     """Call bs.login() with a hard time wall.
 
     baostock's login() creates a raw socket via get_default_socket() that
@@ -393,8 +388,9 @@ def _bs_login_guarded(timeout: float = 60) -> "object":
     *after* login succeeds — so a frozen login blocks forever. We run it
     in a worker thread and abandon it past ``timeout``.
     """
-    import baostock as bs
     import threading
+
+    import baostock as bs
 
     box: dict = {}
 
@@ -453,10 +449,8 @@ def _cleanup_baostock_session() -> None:
     """
     import baostock as bs
     import baostock.common.context as _ctx
-    try:
+    with contextlib.suppress(Exception):
         bs.logout()
-    except Exception:
-        pass
     # Clear the stale socket/user_id so next login creates a fresh one
     for attr in ("default_socket", "user_id"):
         if hasattr(_ctx, attr):
@@ -467,15 +461,12 @@ def _cleanup_baostock_session() -> None:
     # Best-effort force-close the old socket
     sock = getattr(_ctx, "default_socket", None)
     if sock is not None:
-        try:
+        with contextlib.suppress(Exception):
             sock.close()
-        except Exception:
-            pass
 
 
 def bs_reconnect(max_attempts: int = 5) -> bool:
     """Force-reconnect the BaoStock session. Returns True on success."""
-    import baostock as bs
 
     for attempt in range(1, max_attempts + 1):
         _cleanup_baostock_session()
@@ -554,7 +545,7 @@ def coverage_from_pg(interval: str) -> dict:
                    WHERE data_type = 'kline_daily'
                    GROUP BY ticker"""
             )
-            ref_first = {t: y for t, y in cur.fetchall()}
+            ref_first = dict(cur.fetchall())
             cur.execute(
                 """SELECT ticker,
                           min(extract(year from trade_date))::int,
@@ -715,13 +706,13 @@ def _fetch_bars_chunked(
                 date_str = row[0]  # "2023-09-01"
                 o = float(row[1]) if row[1] else 0
                 h = float(row[2]) if row[2] else 0
-                l = float(row[3]) if row[3] else 0
+                low = float(row[3]) if row[3] else 0
                 c = float(row[4]) if row[4] else 0
                 v = int(float(row[5])) if row[5] else 0
                 a = float(row[6]) if len(row) > 6 and row[6] else 0
                 if o == 0 and c == 0:
                     continue  # skip empty rows
-                bars.append({"date": date_str, "open": o, "high": h, "low": l, "close": c, "volume": v, "amount": a})
+                bars.append({"date": date_str, "open": o, "high": h, "low": low, "close": c, "volume": v, "amount": a})
                 year_bars += 1
             except (ValueError, IndexError):
                 continue
@@ -862,7 +853,6 @@ def import_stock_bs(
     absent); on "failed" nothing was persisted, so the caller must not record
     them.
     """
-    import baostock as bs
 
     data_type, param_hash, _, _, bs_name = INTERVAL_MAP[freq]
     ticker = bs_code_to_ticker(bs_code)
@@ -1058,12 +1048,11 @@ def main():
 
     def _save_on_signal(signum: int, _frame):
         logger.warning("Received signal %d — saving emergency progress before exit", signum)
-        if freq_obj := _emergency_state["freq"]:
-            if st := _emergency_state["state"]:
-                try:
-                    save_progress(freq_obj, st)
-                except Exception as e:
-                    logger.error("Emergency save failed: %s", e)
+        if (freq_obj := _emergency_state["freq"]) and (st := _emergency_state["state"]):
+            try:
+                save_progress(freq_obj, st)
+            except Exception as e:
+                logger.error("Emergency save failed: %s", e)
         sys.exit(2)
 
     signal.signal(signal.SIGTERM, _save_on_signal)
@@ -1085,7 +1074,8 @@ def main():
                 logger.warning("get_all_tickers attempt %d failed: %r", _fetch_attempt + 1, exc)
                 if not bs_reconnect():
                     logger.error("BaoStock unreachable; aborting ticker fetch")
-                    bs.logout(); sys.exit(1)
+                    bs.logout()
+                    sys.exit(1)
                 continue
             if tickers:
                 break

@@ -24,11 +24,10 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import re
 import sys
 import time
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from tradingagents.config import PG_DSN as _PG_DSN, TD_DSN as _TD_DSN
@@ -298,7 +297,7 @@ def ensure_schema(td) -> None:
             ask5_price DOUBLE, ask5_vol BIGINT
         ) TAGS (ticker BINARY(8), market BINARY(4))
     """)
-    
+
     # Create PostgreSQL archival table
     pg = pg_connect()
     with pg.cursor() as cur:

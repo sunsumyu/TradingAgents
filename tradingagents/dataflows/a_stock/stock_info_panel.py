@@ -6,9 +6,10 @@ Data source: akshare + tencent quote API
 """
 
 from __future__ import annotations
+
 import logging
-from typing import Any
 from datetime import datetime
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +25,7 @@ def _safe_call(fn, *args, **kwargs):
 
 def get_financial_summary(code: str) -> dict[str, Any]:
     """财务摘要：总收入、净利润、非经管、货币金。
-    
+
     Returns {
         "revenue": {"value": ..., "yoy": ...},
         "net_profit": {"value": ..., "yoy": ...},
@@ -33,25 +34,25 @@ def get_financial_summary(code: str) -> dict[str, Any]:
     }
     """
     import akshare as ak
-    
+
     df = _safe_call(ak.stock_financial_abstract, symbol=code)
     if df is None or df.empty:
         return {}
-    
+
     # Get latest period (first column after 指标)
     periods = [c for c in df.columns if c not in ['选项', '指标'] and str(c).isdigit()]
     if not periods:
         return {}
-    
+
     latest = periods[0]
     prev_year = None
     for p in periods:
         if len(str(p)) == 8 and str(p)[:4] == str(int(str(latest)[:4]) - 1):
             prev_year = p
             break
-    
+
     result = {}
-    
+
     # 营业总收入
     row = df[df['指标'] == '营业总收入']
     if not row.empty:
@@ -64,7 +65,7 @@ def get_financial_summary(code: str) -> dict[str, Any]:
             'value': round(float(val) / 1e8, 2) if val else 0,
             'yoy': yoy,
         }
-    
+
     # 归母净利润
     row = df[df['指标'] == '归母净利润']
     if not row.empty:
@@ -77,7 +78,7 @@ def get_financial_summary(code: str) -> dict[str, Any]:
             'value': round(float(val) / 1e8, 2) if val else 0,
             'yoy': yoy,
         }
-    
+
     # 扣非净利润
     row = df[df['指标'] == '扣非净利润']
     if not row.empty:
@@ -85,7 +86,7 @@ def get_financial_summary(code: str) -> dict[str, Any]:
         result['non_recurring'] = {
             'value': round(float(val) / 1e8, 2) if val else 0,
         }
-    
+
     # 货币资金
     row = df[df['指标'] == '货币资金']
     if not row.empty:
@@ -93,24 +94,24 @@ def get_financial_summary(code: str) -> dict[str, Any]:
         result['cash'] = {
             'value': round(float(val) / 1e8, 2) if val else 0,
         }
-    
+
     return result
 
 
 def get_shareholder_info(code: str) -> dict[str, Any]:
     """股东信息：股东数、户数、较上期。
-    
+
     Returns {
         "shareholders": [{"name", "change", "avg_price", "remaining", "period", "method"}],
         "count": N,
     }
     """
     import akshare as ak
-    
+
     df = _safe_call(ak.stock_shareholder_change_ths, symbol=code)
     if df is None or df.empty:
         return {"shareholders": [], "count": 0}
-    
+
     shareholders = []
     for _, row in df.head(5).iterrows():
         shareholders.append({
@@ -121,7 +122,7 @@ def get_shareholder_info(code: str) -> dict[str, Any]:
             "period": str(row.get("变动期间", "")),
             "method": str(row.get("变动途径", "")),
         })
-    
+
     return {
         "shareholders": shareholders,
         "count": len(shareholders),
@@ -131,7 +132,7 @@ def get_shareholder_info(code: str) -> dict[str, Any]:
 
 def get_fund_holdings(code: str) -> dict[str, Any]:
     """基金持仓：基金数、持股市值、占流通股比例。
-    
+
     Returns {
         "funds": [{"name", "code", "shares", "pct", "value", "net_pct", "date"}],
         "total_funds": N,
@@ -139,11 +140,11 @@ def get_fund_holdings(code: str) -> dict[str, Any]:
     }
     """
     import akshare as ak
-    
+
     df = _safe_call(ak.stock_fund_stock_holder, symbol=code)
     if df is None or df.empty:
         return {"funds": [], "total_funds": 0, "total_value": 0}
-    
+
     funds = []
     total_value = 0
     for _, row in df.head(10).iterrows():
@@ -158,7 +159,7 @@ def get_fund_holdings(code: str) -> dict[str, Any]:
             "net_pct": float(row.get("占净值比例", 0)) if row.get("占净值比例") else 0,
             "date": str(row.get("截止日期", "")),
         })
-    
+
     return {
         "funds": funds,
         "total_funds": len(funds),
@@ -169,17 +170,17 @@ def get_fund_holdings(code: str) -> dict[str, Any]:
 
 def get_dividend_info(code: str) -> dict[str, Any]:
     """分红信息：派息、送股、转增、除权日。
-    
+
     Returns {
         "dividends": [{"date", "bonus", "transfer", "dividend", "status", "ex_date"}],
     }
     """
     import akshare as ak
-    
+
     df = _safe_call(ak.stock_history_dividend_detail, symbol=code)
     if df is None or df.empty:
         return {"dividends": []}
-    
+
     dividends = []
     for _, row in df.head(5).iterrows():
         dividends.append({
@@ -190,7 +191,7 @@ def get_dividend_info(code: str) -> dict[str, Any]:
             "status": str(row.get("进度", "")),
             "ex_date": str(row.get("除权除息日", "")),
         })
-    
+
     return {
         "dividends": dividends,
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -199,14 +200,13 @@ def get_dividend_info(code: str) -> dict[str, Any]:
 
 def get_margin_info(code: str) -> dict[str, Any]:
     """融资融券：融资余额、融券余额、占比。
-    
+
     Returns {
         "margin": {"financing_balance": ..., "short_balance": ..., "financing_pct": ...},
     }
     """
     # Try SSE first, then SZSE
-    import akshare as ak
-    
+
     # For simplicity, return placeholder - real margin data requires date-specific queries
     return {
         "margin": {
@@ -220,16 +220,16 @@ def get_margin_info(code: str) -> dict[str, Any]:
 
 def get_announcements(code: str) -> dict[str, Any]:
     """最新公告：从东方财富获取。
-    
+
     Returns {
         "announcements": [{"date", "title", "url"}],
     }
     """
     import requests
-    
+
     # Determine market prefix
     prefix = "SHA" if code.startswith("6") else "SZA"
-    
+
     url = "https://np-anotice-stock.eastmoney.com/api/security/ann"
     params = {
         "sr": -1,
@@ -241,7 +241,7 @@ def get_announcements(code: str) -> dict[str, Any]:
         "f_node": "0",
         "s_node": "0",
     }
-    
+
     try:
         resp = requests.get(url, params=params, timeout=10)
         data = resp.json()
@@ -261,7 +261,7 @@ def get_announcements(code: str) -> dict[str, Any]:
 
 def get_stock_info_panel(code: str) -> dict[str, Any]:
     """聚合全部个股信息面板数据。
-    
+
     Returns {
         "financial": {...},
         "shareholder": {...},

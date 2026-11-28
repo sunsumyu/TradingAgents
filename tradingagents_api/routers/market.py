@@ -7,7 +7,7 @@ from tradingagents.cache.manager import register_feature_ttl
 from ..chart_data import build_chart_data
 from ..chart_data.fetchers import is_minute_interval
 from ..market_data import build_market_data
-from ..schemas import ChartDataRequest, MarketDataRequest, MarketDataResponse
+from ..schemas import ChartDataRequest, MarketDataRequest
 
 router = APIRouter()
 

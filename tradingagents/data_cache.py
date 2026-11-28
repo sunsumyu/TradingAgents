@@ -10,10 +10,12 @@ Falls back to SQLite if PostgreSQL is unreachable.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
 
@@ -42,9 +44,7 @@ def _is_market_hours() -> bool:
         return True
     us_open = _US_OPEN_UTC[0] * 60 + _US_OPEN_UTC[1]
     us_close = _US_CLOSE_UTC[0] * 60 + _US_CLOSE_UTC[1]
-    if us_open <= t <= us_close:
-        return True
-    return False
+    return us_open <= t <= us_close
 
 
 def _ttl_for_type(data_type: str) -> int:
@@ -98,7 +98,6 @@ def _get_pg_pool():
     if _pg_pool is not None:
         return _pg_pool
     try:
-        import psycopg2
         from psycopg2 import pool
         _pg_pool = pool.ThreadedConnectionPool(1, 10, _PG_DSN)
         _pg_available = True
@@ -254,10 +253,8 @@ class DataCache:
 
     def close(self) -> None:
         if self._sqlite:
-            try:
+            with contextlib.suppress(Exception):
                 self._sqlite.close()
-            except Exception:
-                pass
 
     def __enter__(self):
         return self
@@ -401,9 +398,6 @@ def get_data_cache(ticker: str) -> DataCache | None:
 
 
 # ── cached_fetch context manager ────────────────────────────────────────────────
-
-from contextlib import contextmanager
-from typing import Any, Callable
 
 
 @contextmanager

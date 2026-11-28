@@ -15,7 +15,7 @@ Usage::
 
 from .cache import CacheManager
 from .center import DataCenter
-from .models import OHLCVBar, Quote, NewsItem, FundamentalData
+from .models import FundamentalData, NewsItem, OHLCVBar, Quote
 
 __all__ = [
     "CacheManager",

@@ -32,6 +32,7 @@ Run:  pythonw -m tradingagents.dataflows.a_stock.supervisor
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import logging
 import os
@@ -218,10 +219,8 @@ def ensure_taosd() -> None:
 
 def setup_logging() -> None:
     handlers: list[logging.Handler] = [logging.StreamHandler(sys.stdout)]
-    try:
+    with contextlib.suppress(OSError):
         handlers.append(logging.FileHandler(LOG_FILE, encoding="utf-8"))
-    except OSError:
-        pass
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [supervisor] %(levelname)s: %(message)s",
@@ -267,10 +266,8 @@ def launch(worker: Worker) -> None:
         # worker_runtime.log_handlers() detects "stderr is the log file" and
         # drops its StreamHandler, so nothing is double-logged.
         if worker._err_fh is not None:
-            try:
+            with contextlib.suppress(OSError):
                 worker._err_fh.close()
-            except OSError:
-                pass
         worker._err_fh = open(worker.log_file, "ab")
         worker.proc = subprocess.Popen(
             cmd,
@@ -294,10 +291,7 @@ def is_running(worker: Worker) -> bool:
     # A recorded PID that "looks alive" may be a recycled one (Windows reuses
     # PIDs aggressively — a ZCode helper once inherited a dead recorder's PID).
     # The InstanceLock byte is what the real holder owns, so require both.
-    if worker.adopted_pid and pid_alive(worker.adopted_pid) \
-            and instance_lock_held(worker.lock_path):
-        return True
-    return False
+    return bool(worker.adopted_pid and pid_alive(worker.adopted_pid) and instance_lock_held(worker.lock_path))
 
 
 def adopt_or_launch(worker: Worker) -> None:
@@ -374,9 +368,7 @@ def can_restart(worker: Worker) -> bool:
         worker.restarts = worker.restarts[-1:]  # count only this deferred retry
         return True
 
-    if worker.restarts and now - worker.restarts[-1] < RESTART_COOLDOWN:
-        return False
-    return True
+    return not (worker.restarts and now - worker.restarts[-1] < RESTART_COOLDOWN)
 
 
 def main() -> None:

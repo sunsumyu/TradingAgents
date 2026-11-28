@@ -10,13 +10,15 @@ import signal
 import socket
 import subprocess
 import sys
-import time
 import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from tradingagents.config import BACKEND_HOST, BACKEND_PORT, RESULTS_DIR
+import contextlib
+
+from tradingagents.config import BACKEND_HOST, BACKEND_PORT
 
 ROOT = Path(__file__).resolve().parent
 
@@ -118,7 +120,7 @@ def build_gui_assets() -> bool:
         print(f"  Binary time:  {bin_time}  ({gui_bin})")
         print(f"  dist/ time:   {dist_time}")
         if bin_mtime >= dist_mtime:
-            print(f"Binary is up to date.")
+            print("Binary is up to date.")
             return True
 
     print("Binary is older than frontend assets. Rebuilding Tauri binary...")
@@ -318,10 +320,8 @@ def main():
                 ["taskkill", "/F", "/T", "/PID", str(p.pid)],
                 capture_output=True, timeout=10,
             )
-            try:
+            with contextlib.suppress(Exception):
                 p.wait(timeout=5)
-            except Exception:
-                pass
 
     signal.signal(signal.SIGINT, cleanup)
     signal.signal(signal.SIGTERM, cleanup)

@@ -13,7 +13,6 @@ import logging
 import os
 import signal
 import sys
-import time
 
 from ..schemas import AnalyzeRequest
 from .broker import DEFAULT_QUEUE, get_broker

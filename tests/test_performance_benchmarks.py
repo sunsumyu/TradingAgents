@@ -12,7 +12,6 @@ Uses time.perf_counter() for simple timing; no external deps.
 Assertions use a 2× tolerance to allow headroom while catching regressions.
 """
 
-import math
 import time
 from typing import Any
 
@@ -63,7 +62,7 @@ class TestBenchmarkChartData:
         data = _make_kline_data(250)
         closes = _closes(data["ohlc"])
 
-        from tradingagents_api.chart_data.computors import compute_ma, compute_ema, compute_kdj
+        from tradingagents_api.chart_data.computors import compute_ema, compute_kdj, compute_ma
 
         t0 = time.perf_counter()
         # MA
@@ -157,6 +156,7 @@ class TestBenchmarkScreener:
 
     def test_template_screener(self, monkeypatch):
         import numpy as np
+
         from tradingagents.screener_engine import ScreenerEngine
 
         # Build a synthetic stock pool of 200 stocks

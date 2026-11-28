@@ -9,7 +9,7 @@ from copy import deepcopy
 
 from tradingagents.default_config import DEFAULT_CONFIG
 
-from ..schemas import AnalyzeRequest
+from ..schemas import AnalyzeRequest, ScreenerRequest
 
 # ---------------------------------------------------------------------------
 # Depth -> debate-round mapping
@@ -73,9 +73,8 @@ def build_config(request: AnalyzeRequest) -> dict:
     return config
 
 
-def build_screener_config(request: 'ScreenerRequest') -> dict:
+def build_screener_config(request: ScreenerRequest) -> dict:
     """Build a config dict for the screener from the API request, merging over defaults."""
-    from ..schemas import ScreenerRequest
     config = deepcopy(DEFAULT_CONFIG)
 
     # Multi-platform LLM config: each model type can use independent providers

@@ -9,13 +9,12 @@ matplotlib must be installed for these tests to run.
 
 from __future__ import annotations
 
-import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tradingagents_api.server import app
-
 
 # ---------------------------------------------------------------------------
 # Synthetic KlineData fixture

@@ -27,4 +27,4 @@ async def put_watchlist(request: WatchlistSyncRequest):
     except Exception as exc:
         logger.error("Watchlist sync failed: %s", exc, exc_info=True)
         from fastapi import HTTPException
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=str(exc)) from exc

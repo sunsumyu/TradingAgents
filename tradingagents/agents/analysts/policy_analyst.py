@@ -1,6 +1,7 @@
 """A-share policy analyst: tracks regulatory and industrial policy signals."""
 
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+
 from tradingagents.agents.utils.agent_utils import (
     build_instrument_context,
     get_global_news,

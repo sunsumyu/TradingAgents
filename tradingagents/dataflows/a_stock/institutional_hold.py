@@ -81,10 +81,7 @@ def get_institutional_hold(
     """
     lines = ["# 机构持股"]
 
-    if report_date:
-        ref_date = datetime.strptime(report_date, "%Y-%m-%d")
-    else:
-        ref_date = datetime.now()
+    ref_date = datetime.strptime(report_date, "%Y-%m-%d") if report_date else datetime.now()
 
     lines.append(f"\n数据日期: {ref_date.strftime('%Y-%m-%d')}")
 

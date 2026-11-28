@@ -19,7 +19,7 @@ def _message(tool_calls):
 class TestAStockConditionalRouting:
     def test_every_analyst_has_a_router_method(self):
         cl = ConditionalLogic()
-        for key, spec in ALL_ANALYST_SPECS.items():
+        for key, _spec in ALL_ANALYST_SPECS.items():
             method = getattr(cl, f"should_continue_{key}", None)
             assert method is not None, f"missing router method: should_continue_{key}"
 

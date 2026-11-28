@@ -247,7 +247,7 @@ def _fetch_board_list(kind: str) -> dict[str, str]:
         "fid": "f3", "fs": _BOARD_FS[kind], "fields": "f12,f14",
     }
     mapping: dict[str, str] = {}
-    for attempt in range(3):
+    for _attempt in range(3):
         try:
             r = default_client.get(_BOARD_LIST_URL, params=params, timeout=10)
             batch = ((r.json().get("data") or {}).get("diff")) or []

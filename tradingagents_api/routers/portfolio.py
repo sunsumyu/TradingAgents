@@ -31,7 +31,7 @@ async def get_portfolio_endpoint():
         return get_portfolio()
     except Exception as exc:
         logger.error("Failed to get portfolio: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @router.post("/api/portfolio/trade", response_model=PortfolioResponse)
@@ -47,10 +47,10 @@ async def post_portfolio_trade(request: PortfolioTradeRequest):
             reason=request.reason,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         logger.error("Trade failed: %s", exc, exc_info=True)
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @router.get("/api/portfolio/history", response_model=list[TradeRecord])
@@ -59,7 +59,7 @@ async def get_portfolio_history():
     try:
         return get_trade_history()
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @router.get("/api/portfolio/nav")
@@ -68,7 +68,7 @@ async def get_portfolio_nav():
     try:
         return {"nav_history": get_nav_history()}
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @router.post("/api/portfolio/reset", response_model=PortfolioResponse)
@@ -77,7 +77,7 @@ async def post_portfolio_reset(initial_cash: float = 1_000_000.0):
     try:
         return reset_portfolio(initial_cash)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @router.get("/api/portfolio/goals", response_model=list[Goal])
@@ -86,7 +86,7 @@ async def get_portfolio_goals():
     try:
         return get_goals()
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @router.post("/api/portfolio/goals", response_model=list[Goal])
@@ -95,4 +95,4 @@ async def post_portfolio_goals(goals: list[dict]):
     try:
         return set_goals(goals)
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail=str(exc)) from exc

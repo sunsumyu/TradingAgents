@@ -11,9 +11,8 @@ import logging
 from datetime import date, timedelta
 from typing import Any
 
-import requests
-
 import pandas as pd
+import requests
 
 from tradingagents.cache import get_cache
 from tradingagents.cache.manager import _get_pg_pool
@@ -469,7 +468,7 @@ def _fetch_fresh_60min(code: str, bar_count: int) -> list[dict[str, Any]]:
         resp = session.get(url, params=params, timeout=15)
         if resp.status_code != 200:
             return []
-        match = _re.search(r"=\((\[.*?\])\)", resp.text, re.DOTALL)
+        match = _re.search(r"=\((\[.*?\])\)", resp.text, _re.DOTALL)
         if not match:
             return []
         raw = json.loads(match.group(1))
@@ -543,6 +542,7 @@ def fetch_minute_global(
 ) -> list[dict[str, Any]]:
     """Fetch minute OHLCV bars for a global symbol via yfinance."""
     import yfinance as yf
+
     from tradingagents.dataflows.stockstats_utils import yf_retry
 
     canonical = symbol.upper().split(".")[0]
@@ -585,6 +585,7 @@ def fetch_fund_flow_data(
     """
     try:
         from tradingagents.dataflows.interface import route_to_vendor
+
         from .parsers import parse_fund_flow_text, parse_northbound_text
 
         # Prefer direct dual-track structured dataflows to avoid fragile text parsing
@@ -619,10 +620,10 @@ def fetch_fund_flow_data(
             return None
 
         ff_map = dict(zip(ff_parsed["dates"], zip(
-            ff_parsed["mainForce"], ff_parsed["retail"]
-        )))
+            ff_parsed["mainForce"], ff_parsed["retail"], strict=False
+        ), strict=False))
         nb_map = dict(zip(nb_parsed.get("dates", []),
-                          nb_parsed.get("values", [])))
+                          nb_parsed.get("values", []), strict=False))
         common = sorted(d for d in ff_map if d in nb_map)
         if not common:
             common = sorted(ff_parsed["dates"])

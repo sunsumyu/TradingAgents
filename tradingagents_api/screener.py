@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re as _re
+from collections.abc import Callable
 from datetime import date
-from typing import Any, Callable, NamedTuple
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel, Field
 
@@ -150,7 +152,6 @@ SCREENER_FIELDS_HELP = (
 )
 
 # Regex patterns compiled once at module load
-import re as _re
 
 # Operator pattern: supports both symbolic (<, <=, >, >=, =) and Chinese (大于, 小于, etc.)
 # Capturing group for the operator
@@ -432,9 +433,10 @@ def _translate_filters(filters: list[ScreenerFilter]) -> list[_FilterPlan]:
 
             if isinstance(f.value, list):
                 # OR-of-substrings — not expressible in engine operators
-                joined_any = lambda d, _names=_names, _vals=f.value: any(
-                    str(v) in _names(d) for v in _vals
-                )
+                def joined_any(d, _names=_names, _vals=f.value):
+                    return any(
+                                    str(v) in _names(d) for v in _vals
+                                )
                 plan = plan._replace(predicate=joined_any)
             else:
                 plan = plan._replace(
@@ -467,9 +469,10 @@ def _translate_filters(filters: list[ScreenerFilter]) -> list[_FilterPlan]:
                     ),
                 )  # No sentinel: legacy fails when no records
             else:
-                has_records = lambda d: len(
-                    d.get("dragon_tiger", {}).get("appearances", [])
-                ) > 0
+                def has_records(d):
+                    return len(
+                                    d.get("dragon_tiger", {}).get("appearances", [])
+                                ) > 0
                 plan = plan._replace(predicate=has_records)
 
         elif f.field == "profit_forecast":
@@ -489,9 +492,10 @@ def _translate_filters(filters: list[ScreenerFilter]) -> list[_FilterPlan]:
 
         elif f.field == "lockup_expiry":
             want = f.value is True or str(f.value).lower() == "true"
-            has_future = lambda d, _want=want: bool(
-                d.get("lockup_expiry", {}).get("has_future", False)
-            ) == _want
+            def has_future(d, _want=want):
+                return bool(
+                            d.get("lockup_expiry", {}).get("has_future", False)
+                        ) == _want
             plan = plan._replace(predicate=has_future)
 
         else:
@@ -524,7 +528,7 @@ def _score_stock(
     details: dict[str, Any] = {}
     total_filters = len(plans) if plans else 1
 
-    for plan, matched in zip(plans, matches):
+    for plan, matched in zip(plans, matches, strict=False):
         if matched:
             score += 100.0 / total_filters
         details[plan.field] = {"matched": matched, "filter": plan.filt.model_dump()}

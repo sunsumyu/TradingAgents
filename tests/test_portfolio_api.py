@@ -5,13 +5,13 @@ messages, response shapes) while the service is migrated onto the
 portfolio engine, plus the new optional fields (commission, performance).
 """
 
-import pytest
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
-from tradingagents_api.server import app
 from tradingagents_api import portfolio as portfolio_service
+from tradingagents_api.server import app
 
 
 @pytest.fixture()

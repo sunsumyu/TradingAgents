@@ -289,7 +289,7 @@ class TestInFlightDedup:
 
         assert calls["n"] == 1  # 三个并发请求只拉一次
         assert len(results) == 3
-        for rows, as_of, source in results:
+        for rows, _as_of, _source in results:
             assert rows[0]["code"] == "C1"
 
 

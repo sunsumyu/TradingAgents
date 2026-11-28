@@ -15,10 +15,12 @@ Usage::
 
 from __future__ import annotations
 
+import json as _json
 import logging
 import re
 import threading
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from langchain_core.callbacks import BaseCallbackHandler
 
@@ -31,8 +33,6 @@ logger = logging.getLogger(__name__)
 # directly to the user, who usually just sees gibberish.  This translation
 # layer pattern-matches on the most common failure modes and rewrites the
 # message into an actionable Chinese hint.
-
-import json as _json
 
 
 def _extract_error_text(error: BaseException) -> str:

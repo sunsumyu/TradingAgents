@@ -58,7 +58,7 @@ def get_stock_notices(
     })
     items = ((d or {}).get("data") or {}).get("list") or []
     if not items:
-        filtered = "（按分类 f_node={} s_node={} 过滤）".format(f_node, s_node) if f_node or s_node else ""
+        filtered = f"（按分类 f_node={f_node} s_node={s_node} 过滤）" if f_node or s_node else ""
         return f"# 公司公告 | {code}\n\n⚠️ 暂无公告数据{filtered}（可稍后重试）。"
 
     lines = []

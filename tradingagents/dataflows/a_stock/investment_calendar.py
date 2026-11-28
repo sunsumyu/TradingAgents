@@ -66,10 +66,7 @@ def get_investment_calendar(curr_date: str = "") -> str:
 
     Returns markdown grouped by event type.
     """
-    if curr_date:
-        ref_date = datetime.strptime(curr_date, "%Y-%m-%d")
-    else:
-        ref_date = datetime.now()
+    ref_date = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else datetime.now()
 
     date_str = ref_date.strftime("%Y-%m-%d")
     lines = [f"# 投资日历 | {date_str}"]
@@ -134,18 +131,19 @@ def get_investment_calendar(curr_date: str = "") -> str:
                     desc = f"申购代码{sub_code}，{price_str}，发行数量{vol_str}..."
                     ipo_decl_lines.append(f"  {code} | {name} | {desc}")
 
-            # 也检查中签率公告日
-            if "中签率公告日" in df.columns or "中签号" in df.columns:
-                # Use 中签缴款日期 as proxy
-                if "中签缴款日期" in df.columns:
-                    df["_ld2"] = df["中签缴款日期"].apply(lambda x: _parse_date(str(x)) if x and str(x) != "-" else None)
-                    df_lottery = df[df["_ld2"].notna() & (df["_ld2"].dt.date == ref_date.date())]
-                    if not df_lottery.empty:
-                        for _, row in df_lottery.iterrows():
-                            if row["股票代码"] not in df_day["股票代码"].values:
-                                code = str(row.get("股票代码", ""))
-                                name = str(row.get("股票简称", ""))
-                                ipo_decl_lines.append(f"  {code} | {name} | 中签率公告日")
+            # 也检查中签率公告日（Use 中签缴款日期 as proxy）
+            if (
+                ("中签率公告日" in df.columns or "中签号" in df.columns)
+                and "中签缴款日期" in df.columns
+            ):
+                df["_ld2"] = df["中签缴款日期"].apply(lambda x: _parse_date(str(x)) if x and str(x) != "-" else None)
+                df_lottery = df[df["_ld2"].notna() & (df["_ld2"].dt.date == ref_date.date())]
+                if not df_lottery.empty:
+                    for _, row in df_lottery.iterrows():
+                        if row["股票代码"] not in df_day["股票代码"].values:
+                            code = str(row.get("股票代码", ""))
+                            name = str(row.get("股票简称", ""))
+                            ipo_decl_lines.append(f"  {code} | {name} | 中签率公告日")
     except Exception as e:
         logger.warning("IPO declaration calendar failed: %s", e)
 

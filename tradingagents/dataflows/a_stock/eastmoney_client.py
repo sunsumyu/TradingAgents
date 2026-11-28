@@ -14,9 +14,7 @@
 
 from __future__ import annotations
 
-import json
 import logging
-import time
 from typing import Any
 
 import requests as std_requests

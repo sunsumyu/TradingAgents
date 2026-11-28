@@ -43,10 +43,7 @@ def get_ipo_declaration(curr_date: str = "") -> str:
 
     lines = ["# 新股发行预告"]
 
-    if curr_date:
-        ref_date = datetime.strptime(curr_date, "%Y-%m-%d")
-    else:
-        ref_date = datetime.now()
+    ref_date = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else datetime.now()
 
     date_str = ref_date.strftime("%Y-%m-%d")
     lines.append(f"\n查询日期: {date_str}")
@@ -147,10 +144,7 @@ def get_ipo_listing(curr_date: str = "") -> str:
 
     lines = ["# 新股上市预告"]
 
-    if curr_date:
-        ref_date = datetime.strptime(curr_date, "%Y-%m-%d")
-    else:
-        ref_date = datetime.now()
+    ref_date = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else datetime.now()
 
     date_str = ref_date.strftime("%Y-%m-%d")
     lines.append(f"\n查询日期: {date_str}")

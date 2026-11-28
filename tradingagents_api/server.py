@@ -23,6 +23,7 @@ from .routers import (
     cache,
     chart_export,
     config,
+    global_quotes,
     health,
     hot_stocks,
     market,
@@ -32,7 +33,6 @@ from .routers import (
     realtime,
     screener,
     stock_list,
-    global_quotes,
     watchlist,
 )
 

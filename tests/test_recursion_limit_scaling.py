@@ -11,7 +11,6 @@ rounds. Tests assert the formula produces a budget that fits the A-share
 7-analyst graph and keeps the historical 100 floor for smaller graphs.
 """
 
-import pytest
 
 from tradingagents.graph.propagation import compute_recursion_limit
 

@@ -12,7 +12,8 @@ import os
 import queue
 import threading
 from abc import ABC, abstractmethod
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -105,10 +106,9 @@ class MemoryQueueBroker(BaseMessageBroker):
                 _prio, raw = q.get(timeout=1.0)
                 data = json.loads(raw)
                 try:
-                    ok = callback(data)
+                    callback(data)
                 except Exception as exc:
                     logger.error("Memory consumer callback failed: %s", exc, exc_info=True)
-                    ok = False
                 finally:
                     q.task_done()
             except queue.Empty:
@@ -207,7 +207,6 @@ class RabbitMQBroker(BaseMessageBroker):
         *,
         prefetch_count: int = 2,
     ) -> None:
-        import pika
 
         if self._conn is None or self._conn.is_closed:
             self._setup_topology()

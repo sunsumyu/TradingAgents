@@ -114,6 +114,11 @@ ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
 "**/__init__.py" = ["F401"]   # intentional re-exports
+# 守护进程长生命周期句柄（子进程 stdout/stderr、文件锁），进程存活期持有，非泄漏
+"tradingagents/dataflows/a_stock/supervisor.py" = ["SIM115"]
+"tradingagents/dataflows/a_stock/worker_runtime.py" = ["SIM115"]
+# 解析循环内定义的 _num 闭包在每行迭代内即时调用（line loop），无延迟绑定
+"tradingagents_api/chart_data/parsers.py" = ["B023"]
 
 [tool.ruff.lint.isort]
 # Keep multiple aliased names from one module in a single combined import block

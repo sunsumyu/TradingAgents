@@ -7,17 +7,12 @@ Tests:
 4. `run_astock_feature("dragon_tiger")`: API dispatch integration without regex parsing.
 """
 
-import pytest
 from tradingagents.dataflows.a_stock.eastmoney import (
     build_dragon_tiger_data,
-    format_dragon_tiger_markdown,
-    get_dragon_tiger_board,
-    get_dragon_tiger_board_structured,
 )
 from tradingagents_api.astock_features import (
     AstockFeatureRequest,
     run_astock_feature,
-    _parse_dragon_tiger,
 )
 
 

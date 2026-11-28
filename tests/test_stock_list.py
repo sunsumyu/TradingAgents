@@ -6,8 +6,6 @@ the data layer so no network / DB is touched.
 
 from __future__ import annotations
 
-import pytest
-
 from tradingagents.dataflows.a_stock import market_quotes as mq
 
 

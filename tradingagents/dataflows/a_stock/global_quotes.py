@@ -219,7 +219,7 @@ def _load_universe_cached(market: str, board: str) -> list[dict]:
     while page <= 120 and len(first) >= _CLIST_PAGE:
         wave = list(range(page, min(page + 30, 121)))
         with ThreadPoolExecutor(max_workers=_MAX_WORKERS) as pool:
-            batches = dict(zip(wave, pool.map(lambda p: _clist_page(fs, p), wave)))
+            batches = dict(zip(wave, pool.map(lambda p: _clist_page(fs, p), wave), strict=False))
         short = False
         for p in wave:
             batch = batches.get(p) or []

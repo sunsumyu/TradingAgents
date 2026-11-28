@@ -1,4 +1,3 @@
-import pytest
 from tradingagents.default_config import DEFAULT_CONFIG
 
 
@@ -19,6 +18,7 @@ def test_market_type_env_override():
     os.environ["TRADINGAGENTS_MARKET_TYPE"] = "astock"
     try:
         from importlib import reload
+
         import tradingagents.default_config as cfg
         reload(cfg)
         assert cfg.DEFAULT_CONFIG["market_type"] == "astock"

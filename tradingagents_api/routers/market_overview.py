@@ -45,7 +45,6 @@ def market_overview():
     三级缓存：内存 → PostgreSQL → 实时 fetch
     """
     import time
-    from datetime import datetime
 
     now = time.time()
     ttl = _ttl()

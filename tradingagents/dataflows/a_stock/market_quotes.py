@@ -17,14 +17,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import threading
 import time
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -173,10 +175,8 @@ def get_universe_codes() -> list[str]:
 
     codes = sorted(set(codes))
     if codes:
-        try:
+        with contextlib.suppress(Exception):
             _UNIVERSE_CACHE.write_text(json.dumps(codes))
-        except Exception:
-            pass
     return codes
 
 
@@ -286,6 +286,7 @@ def fallback_from_pg() -> dict[str, dict[str, Any]]:
         import psycopg2
 
         from tradingagents.config import PG_DSN
+
         from .utils import _build_name_code_map
 
         conn = psycopg2.connect(PG_DSN)

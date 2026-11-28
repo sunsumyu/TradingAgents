@@ -9,9 +9,10 @@ Functions:
 """
 
 from __future__ import annotations
+
 import logging
-from typing import Any
 from datetime import datetime
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +98,7 @@ def _safe_call(fn, *args, **kwargs):
 
 def get_industry_chain_categories() -> dict[str, Any]:
     """产业链分类树。
-    
+
     Returns { "categories": { "化工": [...], ... }, "count": N }
     """
     return {
@@ -109,13 +110,13 @@ def get_industry_chain_categories() -> dict[str, Any]:
 
 def get_industry_chain_chains() -> dict[str, Any]:
     """产业链卡片列表。
-    
+
     Returns { "hot": [...], "new": [...], "all": [...] }
-    
+
     Enriched with concept board data (change_pct, etc.) from eastmoney.
     """
     import akshare as ak
-    
+
     # Try to get concept board data for enrichment
     concept_df = _safe_call(ak.stock_board_concept_name_em)
     concept_map = {}
@@ -126,7 +127,7 @@ def get_industry_chain_chains() -> dict[str, Any]:
                 "change_pct": float(row.get("涨跌幅", 0)) if row.get("涨跌幅") else 0,
                 "total_market_cap": row.get("总市值", None),
             }
-    
+
     def enrich(names):
         result = []
         for name in names:
@@ -137,7 +138,7 @@ def get_industry_chain_chains() -> dict[str, Any]:
                 "has_data": name in concept_map,
             })
         return result
-    
+
     return {
         "hot": enrich(HOT_CHAINS),
         "new": enrich(NEW_CHAINS),
@@ -148,7 +149,7 @@ def get_industry_chain_chains() -> dict[str, Any]:
 
 def get_industry_chain_overview() -> dict[str, Any]:
     """聚合产业链数据。
-    
+
     Returns { "categories": {...}, "chains": {...} }
     """
     return {

@@ -83,7 +83,7 @@ def load_progress() -> dict:
     if not PROGRESS_FILE.exists():
         return {"completed_stocks": [], "total_bars": 0, "total_days": 0}
     try:
-        with open(PROGRESS_FILE, "r") as f:
+        with open(PROGRESS_FILE) as f:
             return json.load(f)
     except Exception:
         return {"completed_stocks": [], "total_bars": 0, "total_days": 0}

@@ -10,18 +10,17 @@ import logging
 import os
 import random
 import time
-from typing import Annotated
 from datetime import datetime
+from typing import Annotated, Any
 
 import pandas as pd
 
 from .http_client import default_client
 from .utils import (
     _UA,
-    get_prefix,
-    normalize_ticker,
     is_historical,
     market_today,
+    normalize_ticker,
 )
 
 logger = logging.getLogger(__name__)
@@ -153,7 +152,7 @@ def get_concept_blocks(
 
         lines = [
             f"# Concept & Sector Blocks for {code} (A-stock)",
-            f"# Source: 百度股市通 (Baidu PAE)",
+            "# Source: 百度股市通 (Baidu PAE)",
             f"# Retrieved: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
             "",
         ]
@@ -194,7 +193,7 @@ def get_fund_flow_structured(
     secid = f"1.{code}" if code.startswith("6") else f"0.{code}"
     lines = [
         f"# Fund Flow for {code} (A-stock)",
-        f"# Source: 东财 push2 (Eastmoney)",
+        "# Source: 东财 push2 (Eastmoney)",
         f"# Retrieved: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         "",
     ]
@@ -318,13 +317,13 @@ def get_fund_flow_structured(
                 m = round(float(parts[1]) / 1e4)
                 s = round(float(parts[2]) / 1e4)
                 mid = round(float(parts[3]) / 1e4)
-                l = round(float(parts[4]) / 1e4)
+                low = round(float(parts[4]) / 1e4)
                 sup = round(float(parts[5]) / 1e4)
 
                 dates.append(d_str)
                 main_force.append(float(m))
                 retail.append(float(s + mid))
-                large.append(float(l))
+                large.append(float(low))
                 super_large.append(float(sup))
 
         structured = {
@@ -472,7 +471,7 @@ def format_dragon_tiger_markdown(
     inst_buy = data.get("inst_buy_wan")
     inst_sell = data.get("inst_sell_wan")
     if inst_buy is not None or inst_sell is not None:
-        lines.append(f"\n## 机构资金")
+        lines.append("\n## 机构资金")
         lines.append(f"  买入 {inst_buy or 0:.0f} 万 | 卖出 {inst_sell or 0:.0f} 万 | 净额 {(inst_buy or 0) - (inst_sell or 0):.0f} 万")
 
     return "\n".join(lines)
@@ -708,7 +707,7 @@ def get_fundamentals(
         q = quotes[code]
         lines = [
             f"# Fundamental Data for {code} ({q.get('name', 'N/A')})",
-            f"# Source: Tencent Finance",
+            "# Source: Tencent Finance",
             f"# Retrieved: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
             "",
             f"Price: {q.get('price', 'N/A')}",
@@ -734,6 +733,7 @@ def get_global_news(
 ) -> str:
     """Get China/global financial news via direct HTTP (CLS + Eastmoney)."""
     import uuid
+
     from dateutil.relativedelta import relativedelta
 
     start_dt = datetime.strptime(curr_date, "%Y-%m-%d") - relativedelta(
@@ -837,10 +837,7 @@ def get_seat_activity_analysis(
     lines = ["# 席位活跃度分析"]
     lines.append(f"\n周期: {period}")
 
-    if curr_date:
-        end_dt = datetime.strptime(curr_date, "%Y-%m-%d")
-    else:
-        end_dt = datetime.now()
+    end_dt = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else datetime.now()
 
     period_days = {"1个月": 30, "3个月": 90, "6个月": 180, "一年": 365}
     days = period_days.get(period, 30)
@@ -915,10 +912,7 @@ def get_stock_activity_analysis(
     lines = ["# 股票活跃度分析"]
     lines.append(f"\n周期: {period}")
 
-    if curr_date:
-        end_dt = datetime.strptime(curr_date, "%Y-%m-%d")
-    else:
-        end_dt = datetime.now()
+    end_dt = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else datetime.now()
 
     period_days = {"1个月": 30, "3个月": 90, "6个月": 180, "一年": 365}
     days = period_days.get(period, 30)

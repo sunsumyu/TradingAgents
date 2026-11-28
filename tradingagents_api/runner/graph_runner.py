@@ -131,7 +131,7 @@ def _run_analysis(task_id: str, request: AnalyzeRequest):
         task.add_event("analysts", "System", "in_progress", "Graph initialized, starting streaming")
 
         # ── Market type detection + A-share overrides ──────────────────────
-        from tradingagents.markets.detector import detect_market_type, _try_fix_astock_ticker
+        from tradingagents.markets.detector import _try_fix_astock_ticker, detect_market_type
 
         market_type = request.market_type or detect_market_type(request.ticker, fix_astock=True)
 
@@ -177,8 +177,10 @@ def _run_analysis(task_id: str, request: AnalyzeRequest):
         # ── Enable checkpointing for resume support ────────────────────────
         config["checkpoint_enabled"] = True
         from tradingagents.graph.checkpointer import (
-            get_checkpointer, thread_id as cp_thread_id,
-            checkpoint_step, clear_checkpoint,
+            checkpoint_step,
+            clear_checkpoint,
+            get_checkpointer,
+            thread_id as cp_thread_id,
         )
         _run_sig = graph._run_signature(market_type)
         _cp_ticker = request.ticker
@@ -242,7 +244,7 @@ def _run_analysis(task_id: str, request: AnalyzeRequest):
         logger.info("Analysis timeout set to %d minutes (for %d analysts)",
                      MAX_ANALYSIS_MINUTES, len(selected))
 
-        hb_thread = start_heartbeat(task, analysis_start, last_event_ts)
+        start_heartbeat(task, analysis_start, last_event_ts)
         emit_next_agent(task, list(selected))
 
         completed_keys: set[str] = set()
@@ -408,7 +410,7 @@ def _stream_with_retry(
                 trace.append(chunk)
                 last_event_ts[0] = datetime.now()
 
-                chunk_keys = [k for k in chunk.keys() if chunk[k]]
+                chunk_keys = [k for k in chunk if chunk[k]]
                 if chunk_keys:
                     logger.info("[stream] chunk keys: %s", chunk_keys)
             logger.info("[stream] graph.stream() finished, %d chunks total", len(trace))
@@ -434,19 +436,18 @@ def _stream_with_retry(
             # Transient network errors — short retry
             if isinstance(exc, (_httpx.RemoteProtocolError,
                                _httpx.ProtocolError,
-                               ConnectionError, OSError)):
-                if attempt <= _MAX_NETWORK_RETRIES:
-                    logger.warning(
-                        "Transient network error (attempt %d/%d): %s — retrying in %ds",
-                        attempt, _MAX_NETWORK_RETRIES + 1, exc, _NETWORK_RETRY_DELAY,
-                    )
-                    task.add_event(
-                        "system", "System", "in_progress",
-                        f"⚠️ 连接中断，{attempt}/{_MAX_NETWORK_RETRIES + 1} 次重试中… ({exc})",
-                    )
-                    time.sleep(_NETWORK_RETRY_DELAY)
-                    trace.clear()
-                    completed_keys.clear()
-                    continue
+                               ConnectionError, OSError)) and attempt <= _MAX_NETWORK_RETRIES:
+                logger.warning(
+                    "Transient network error (attempt %d/%d): %s — retrying in %ds",
+                    attempt, _MAX_NETWORK_RETRIES + 1, exc, _NETWORK_RETRY_DELAY,
+                )
+                task.add_event(
+                    "system", "System", "in_progress",
+                    f"⚠️ 连接中断，{attempt}/{_MAX_NETWORK_RETRIES + 1} 次重试中… ({exc})",
+                )
+                time.sleep(_NETWORK_RETRY_DELAY)
+                trace.clear()
+                completed_keys.clear()
+                continue
             # All retries exhausted or non-retryable error
             raise

@@ -3,15 +3,11 @@
 Tests CRUD operations, P&L calculation, and edge cases.
 """
 
-import json
-import tempfile
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from tradingagents_api.portfolio import (
-    PortfolioSnapshot,
     execute_trade,
     get_nav_history,
     get_portfolio,

@@ -66,14 +66,10 @@ def get_earnings_forecast(curr_date: str = "", forecast_type: str = "all") -> st
         # 业绩预告 | 2026-06-30
         序号 | 证券代码 | 证券简称 | 报告期 | 预告类型 | 预测指标 | 业绩变动 | 公告日期
     """
-    import pandas as pd
 
     lines = ["# 业绩预告"]
 
-    if curr_date:
-        ref_date = datetime.strptime(curr_date, "%Y-%m-%d")
-    else:
-        ref_date = datetime.now()
+    ref_date = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else datetime.now()
 
     lines.append(f"\n数据日期: {ref_date.strftime('%Y-%m-%d')}")
 
@@ -136,14 +132,10 @@ def get_earnings_express(curr_date: str = "") -> str:
         序号 | 证券代码 | 证券简称 | 报告期 | 每股收益 | 净资产收益率 |
         营业收入(万) | 净利润(万) | 公告日期
     """
-    import pandas as pd
 
     lines = ["# 业绩快报"]
 
-    if curr_date:
-        ref_date = datetime.strptime(curr_date, "%Y-%m-%d")
-    else:
-        ref_date = datetime.now()
+    ref_date = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else datetime.now()
 
     lines.append(f"\n数据日期: {ref_date.strftime('%Y-%m-%d')}")
 

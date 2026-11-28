@@ -11,6 +11,7 @@ file so concurrent runs never contend on locks.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import sqlite3
@@ -147,10 +148,8 @@ class LLMCache:
 
     def close(self) -> None:
         """Close the underlying SQLite connection."""
-        try:
+        with contextlib.suppress(Exception):
             self._conn.close()
-        except Exception:
-            pass
 
     def __enter__(self):
         return self

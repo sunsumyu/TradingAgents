@@ -1,14 +1,10 @@
 """Tests for PortfolioEngine — Phase 5 of TDX-style platform."""
 
 import pytest
-import numpy as np
+
 from tradingagents.portfolio_engine import (
     PortfolioEngine,
     Position,
-    TradeRecord,
-    PortfolioSummary,
-    PerformanceResult,
-    TradeAction,
 )
 
 

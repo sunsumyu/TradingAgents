@@ -26,7 +26,7 @@ reportName 由 data.eastmoney.com/sy/ 页源提取（与 akshare ``stock_sy_em``
 from __future__ import annotations
 
 import time
-from datetime import datetime, date as _date
+from datetime import date as _date, datetime
 from typing import Any
 
 from .http_client import default_client

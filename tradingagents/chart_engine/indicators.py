@@ -14,14 +14,12 @@ The indicator library follows TDX (通达信) naming conventions where possible.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
 import numpy as np
 import pandas as pd
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Data classes
@@ -534,15 +532,15 @@ def _compute_asi(df: pd.DataFrame, period: int) -> dict[str, list]:
     """Simplified ASI (Accumulation Swing Index)."""
     o = df["open"].values
     h = df["high"].values
-    l = df["low"].values
+    low = df["low"].values
     c = df["close"].values
     n = len(c)
     si = np.zeros(n)
 
     for i in range(1, n):
         r1 = abs(h[i] - c[i - 1])
-        r2 = abs(l[i] - c[i - 1])
-        r3 = abs(h[i] - l[i])
+        r2 = abs(low[i] - c[i - 1])
+        r3 = abs(h[i] - low[i])
         r4 = abs(c[i - 1] - o[i - 1])
 
         if r1 >= r2 and r1 >= r3:
@@ -754,7 +752,7 @@ def _detect_rsi_signals(data: dict[str, list]) -> list[Signal]:
     """Detect RSI overbought/oversold signals."""
     signals = []
     rsi = data.get("rsi", [])
-    for i, val in enumerate(rsi):
+    for _i, val in enumerate(rsi):
         if val is None:
             continue
         if val < 30:
@@ -818,13 +816,13 @@ def _detect_boll_signals(
             signals.append(Signal(
                 type=SignalType.BUY,
                 strength=55,
-                reason=f"价格触及布林下轨",
+                reason="价格触及布林下轨",
             ))
         elif close[i] >= upper[i]:
             signals.append(Signal(
                 type=SignalType.SELL,
                 strength=55,
-                reason=f"价格触及布林上轨",
+                reason="价格触及布林上轨",
             ))
     return signals
 
@@ -832,14 +830,14 @@ def _detect_boll_signals(
 def _detect_td9_signals(data: dict[str, list]) -> list[Signal]:
     """Detect TD9 completed buy/sell setups (count reaches 9)."""
     signals: list[Signal] = []
-    for i, v in enumerate(data.get("td_buy", [])):
+    for _i, v in enumerate(data.get("td_buy", [])):
         if v == 9:
             signals.append(Signal(
                 type=SignalType.BUY,
                 strength=65,
                 reason="神奇九转：买入结构 9 完成（低九）",
             ))
-    for i, v in enumerate(data.get("td_sell", [])):
+    for _i, v in enumerate(data.get("td_sell", [])):
         if v == 9:
             signals.append(Signal(
                 type=SignalType.SELL,

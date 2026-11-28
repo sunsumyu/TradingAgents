@@ -9,12 +9,8 @@ from typing import Any
 from .chart_data import build_chart_data
 from .schemas import (
     FundamentalsData,
-    FundFlowData,
-    KlineData,
-    MacdData,
     MarketDataResponse,
     NewsItem,
-    RsiData,
 )
 
 logger = logging.getLogger(__name__)
@@ -88,8 +84,9 @@ def _fetch_fundamentals(ticker: str, date: str) -> FundamentalsData | None:
 def _fetch_news(ticker: str, date: str) -> list[NewsItem]:
     """Fetch recent news articles via vendor routing."""
     try:
-        from datetime import datetime, timedelta
         import re
+        from datetime import datetime, timedelta
+
         from tradingagents.dataflows.interface import route_to_vendor
 
         start_dt = datetime.strptime(date, "%Y-%m-%d") - timedelta(days=7)

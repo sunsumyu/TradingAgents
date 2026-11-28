@@ -57,14 +57,10 @@ def get_block_trade_detail(curr_date: str = "", market: str = "all") -> str:
         # 个股大宗交易 | 2026-09-03
         序号 | 证券代码 | 证券简称 | 成交价 | 收盘价 | 溢折价率(%) | 成交额(万) | 成交量(万) | 买方营业部 | 卖方营业部
     """
-    import pandas as pd
 
     lines = ["# 个股大宗交易"]
 
-    if curr_date:
-        ref_date = datetime.strptime(curr_date, "%Y-%m-%d")
-    else:
-        ref_date = datetime.now()
+    ref_date = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else datetime.now()
 
     date_str = ref_date.strftime("%Y%m%d")
     lines.append(f"\n日期: {ref_date.strftime('%Y-%m-%d')}")
@@ -114,10 +110,7 @@ def get_block_trade_industry(month: str = "") -> str:
     """
     lines = ["# 大宗交易活跃股统计"]
 
-    if month:
-        month_str = month
-    else:
-        month_str = datetime.now().strftime("%Y-%m")
+    month_str = month or datetime.now().strftime("%Y-%m")
 
     lines.append(f"\n统计月度: {month_str}")
 
@@ -166,10 +159,7 @@ def get_block_trade_market_stat(month: str = "") -> str:
     """
     lines = ["# 大盘大宗交易统计"]
 
-    if month:
-        month_str = month
-    else:
-        month_str = datetime.now().strftime("%Y-%m")
+    month_str = month or datetime.now().strftime("%Y-%m")
 
     lines.append(f"\n统计月度: {month_str}")
 

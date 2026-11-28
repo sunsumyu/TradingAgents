@@ -13,18 +13,18 @@ Usage::
     print(result.recommendation)   # "BUY" | "SELL" | "HOLD"
 """
 
+from .engine import SignalEngine
 from .models import (
-    Signal,
-    SignalType,
-    SignalStrength,
+    Alert,
+    AlertCondition,
     CompositeSignal,
+    Signal,
+    SignalStrength,
+    SignalType,
     Strategy,
     StrategyResult,
     TradeAction,
-    Alert,
-    AlertCondition,
 )
-from .engine import SignalEngine
 
 __all__ = [
     "Signal",

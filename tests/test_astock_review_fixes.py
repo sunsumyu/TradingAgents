@@ -10,7 +10,6 @@ I3: detect_market_type tolerates None / empty tickers (falls back to "us").
 """
 
 import unittest
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from tradingagents.markets.detector import detect_market_type
@@ -75,7 +74,7 @@ class TestPropagateStateRestore(unittest.TestCase):
         g = _bare_graph()
         orig_analysts = g.selected_analysts
         orig_vendors = dict(g.config["data_vendors"])
-        orig_language = g.config["output_language"]
+        g.config["output_language"]
 
         self._run(g, "600519")  # A-share run applies the overrides...
         # DURING the run: A-share analysts and vendors were in effect.
@@ -105,9 +104,8 @@ class TestPropagateStateRestore(unittest.TestCase):
 
         with patch.object(type(g), "_run_graph", boom), patch.object(
             type(g), "_resolve_pending_entries", lambda self, t: None
-        ):
-            with self.assertRaises(RuntimeError):
-                g.propagate("600519", "2026-04-20")
+        ), self.assertRaises(RuntimeError):
+            g.propagate("600519", "2026-04-20")
 
         self.assertEqual(g.selected_analysts, orig_analysts)
         self.assertEqual(g.config["data_vendors"], orig_vendors)

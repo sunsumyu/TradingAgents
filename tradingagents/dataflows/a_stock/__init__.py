@@ -8,79 +8,111 @@ Re-exports all 21 public functions so that
 unchanged after the split of the original monolithic ``a_stock.py``.
 """
 
-from .utils import resolve_ticker, reject_non_a_share, normalize_ticker
-from .mootdx_client import reset_mootdx_client
-from .tencent_quote import get_realtime_quotes
-from .ohlcv import get_stock_data, load_ohlcv_astock
+from .analyst_rating import get_analyst_rating
+from .block_trade import (
+    get_block_trade_detail,
+    get_block_trade_industry,
+    get_block_trade_market_stat,
+)
+from .chip_distribution import (
+    compute_chip_distribution,
+    get_chip_distribution,
+    get_chip_distribution_structured,
+)
+from .dividend_bonus import get_dividend_bonus
+from .earnings_forecast import get_earnings_express, get_earnings_forecast
 from .eastmoney import (
-    get_indicators,
-    get_fundamentals,
     get_concept_blocks,
-    get_fund_flow,
-    get_fund_flow_structured,
     get_dragon_tiger_board,
     get_dragon_tiger_board_structured,
-    get_lockup_expiry,
-    get_industry_comparison,
+    get_fund_flow,
+    get_fund_flow_structured,
+    get_fundamentals,
     get_global_news,
+    get_indicators,
+    get_industry_comparison,
+    get_lockup_expiry,
     get_seat_activity_analysis,
     get_stock_activity_analysis,
 )
-from .mootdx_client import get_insider_transactions, get_insider_change_chart
+
+# TongDaXin Phase 2: 基金数据/产业链/行业数据/宏观分析
+from .fund_data import (
+    get_fund_announcement,
+    get_fund_data_overview,
+    get_fund_open_info,
+    get_fund_purchase,
+    get_fund_scale,
+)
+from .futures_position import get_futures_position
+from .industry_chain import (
+    get_industry_chain_categories,
+    get_industry_chain_chains,
+    get_industry_chain_overview,
+)
+from .industry_data import (
+    get_industry_commodity,
+    get_industry_data_overview,
+    get_industry_detail,
+    get_industry_list,
+)
+from .institutional_hold import get_institutional_hold
+from .investment_calendar import get_investment_calendar
+from .ipo_center import get_ipo_declaration, get_ipo_listing
+from .macro_analysis import (
+    get_macro_cpi,
+    get_macro_gdp,
+    get_macro_list,
+    get_macro_overview,
+    get_macro_pmi,
+)
+from .margin_trading import (
+    get_margin_detail,
+    get_margin_detail_structured,
+    get_margin_industry,
+    get_margin_industry_structured,
+    get_margin_market_stat,
+    get_margin_market_stat_structured,
+)
+from .market_overview import (
+    get_board_ranking,
+    get_index_trends,
+    get_market_breadth,
+    get_market_news,
+    get_market_overview,
+    get_stock_ranking,
+)
+from .market_stats import get_market_statistics
+from .mootdx_client import get_insider_change_chart, get_insider_transactions, reset_mootdx_client
+from .northbound_flow import (
+    get_northbound_flow,
+    get_northbound_flow_structured,
+)
+from .ohlcv import get_stock_data, load_ohlcv_astock
 from .sina_finance import (
     get_balance_sheet,
     get_cashflow,
     get_income_statement,
     get_news,
 )
-from .tonghuashun import get_profit_forecast, get_hot_stocks
-from .chip_distribution import (
-    compute_chip_distribution,
-    get_chip_distribution,
-    get_chip_distribution_structured,
-)
-from .northbound_flow import (
-    get_northbound_flow,
-    get_northbound_flow_structured,
-)
-from .ipo_center import get_ipo_declaration, get_ipo_listing
-from .margin_trading import (
-    get_margin_detail,
-    get_margin_detail_structured,
-    get_margin_market_stat,
-    get_margin_market_stat_structured,
-    get_margin_industry,
-    get_margin_industry_structured,
-)
-from .investment_calendar import get_investment_calendar
-from .market_overview import get_market_overview, get_index_trends, get_stock_ranking, get_board_ranking, get_market_breadth, get_market_news
-from .block_trade import get_block_trade_detail, get_block_trade_industry, get_block_trade_market_stat
-from .dividend_bonus import get_dividend_bonus
-from .earnings_forecast import get_earnings_forecast, get_earnings_express
-from .analyst_rating import get_analyst_rating
-from .institutional_hold import get_institutional_hold
-# TongDaXin reference data (调研互动/备查资料/三板/港股/美股)
-from .survey_reference import (
-    get_survey_interaction,
-    get_company_name_changes,
-    get_st_changes,
-)
-from .tdx_reference import (
-    get_neeq_abnormal_trade,
-    get_hk_ipo,
-    get_us_ipo,
-)
-from .futures_position import get_futures_position
-from .market_stats import get_market_statistics
-# TongDaXin Phase 2: 基金数据/产业链/行业数据/宏观分析
-from .fund_data import get_fund_purchase, get_fund_announcement, get_fund_scale, get_fund_open_info, get_fund_data_overview
-from .industry_chain import get_industry_chain_categories, get_industry_chain_chains, get_industry_chain_overview
-from .industry_data import get_industry_list, get_industry_detail, get_industry_commodity, get_industry_data_overview
-from .macro_analysis import get_macro_gdp, get_macro_cpi, get_macro_pmi, get_macro_list, get_macro_overview
 from .stock_info_panel import get_stock_info_panel
 
+# TongDaXin reference data (调研互动/备查资料/三板/港股/美股)
+from .survey_reference import (
+    get_company_name_changes,
+    get_st_changes,
+    get_survey_interaction,
+)
+from .tdx_reference import (
+    get_hk_ipo,
+    get_neeq_abnormal_trade,
+    get_us_ipo,
+)
+from .tencent_quote import get_realtime_quotes
+from .tonghuashun import get_hot_stocks, get_profit_forecast
+
 # Also re-export helpers used by other modules (e.g. stockstats_utils)
-from .utils import get_prefix as _get_prefix
+from .utils import get_prefix as _get_prefix, normalize_ticker, reject_non_a_share, resolve_ticker
 
 __all__ = [
     # Utilities

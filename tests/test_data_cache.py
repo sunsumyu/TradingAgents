@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import json
-import os
-import tempfile
 import time
 
 import pytest
 
 import tradingagents.data_cache as data_cache_module
 from tradingagents.data_cache import DataCache, make_cache_key
-
 
 # ── make_cache_key ────────────────────────────────────────────────────────────
 

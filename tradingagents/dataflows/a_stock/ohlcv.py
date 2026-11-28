@@ -7,12 +7,12 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Annotated
 from datetime import datetime
+from typing import Annotated
 
 import pandas as pd
 
-from .utils import normalize_ticker, _normalize_ohlcv_dates, _needs_sina_supplement, _merge_ohlcv
+from .utils import _merge_ohlcv, _normalize_ohlcv_dates, normalize_ticker
 
 logger = logging.getLogger(__name__)
 
@@ -74,8 +74,8 @@ def load_ohlcv_astock(symbol: str, curr_date: str) -> pd.DataFrame:
             df = sina_kline_fallback(code)
             if df.empty:
                 raise ValueError(f"No OHLCV data from sina for {code}")
-        except Exception:
-            raise ValueError(f"No OHLCV data from mootdx/sina for {code}")
+        except Exception as exc:
+            raise ValueError(f"No OHLCV data from mootdx/sina for {code}") from exc
 
     df, _ = _supplement_stale_ohlcv_with_sina(code, df, curr_date, start_date=None)
 
@@ -171,8 +171,8 @@ def get_stock_data(
             df = sina_kline_fallback(code, start_date, end_date)
             if df.empty:
                 raise ValueError(f"No data from sina for {code}")
-        except Exception:
-            raise ValueError(f"No OHLCV data available for {code}")
+        except Exception as exc:
+            raise ValueError(f"No OHLCV data available for {code}") from exc
 
     # Filter by date range
     if start_date:

@@ -69,7 +69,7 @@ def _reachable_tdx_servers(servers, timeout: float = 1.0, max_probe: int = 15):
     to_probe = servers[:max_probe]
     with ThreadPoolExecutor(max_workers=min(16, len(to_probe))) as pool:
         flags = list(pool.map(lambda s: _probe_tdx(s[0], s[1], timeout), to_probe))
-    return [srv for srv, ok in zip(to_probe, flags) if ok]
+    return [srv for srv, ok in zip(to_probe, flags, strict=False) if ok]
 
 
 def _tdx_client_works(client) -> bool:
@@ -174,16 +174,15 @@ def _get_mootdx_client():
     _mootdx_unavailable_until = time.time() + _MOOTDX_RETRY_AFTER_S
     if tcp_ok_but_dead:
         cause = (
-            "%d 台服务器端口能连上，但通达信协议握手/取数被拒。"
+            f"{tcp_ok_but_dead} 台服务器端口能连上，但通达信协议握手/取数被拒。"
             "这通常是协议层被拦（代理、防火墙、公司网络对 TCP 7709 的策略），"
-            "换服务器解决不了。" % tcp_ok_but_dead
+            "换服务器解决不了。"
         )
     else:
         cause = "内置服务器表里没有一台的 TCP 7709 能连上，请检查网络连通性。"
     raise RuntimeError(
-        "mootdx 通达信服务器不可用：%s"
-        "可改用 6 位股票代码直接查询。%.0f 秒内将直接快速失败、不再逐台重探。"
-        % (cause, _MOOTDX_RETRY_AFTER_S)
+        f"mootdx 通达信服务器不可用：{cause}"
+        f"可改用 6 位股票代码直接查询。{_MOOTDX_RETRY_AFTER_S:.0f} 秒内将直接快速失败、不再逐台重探。"
     )
 
 
@@ -246,6 +245,7 @@ def get_insider_transactions(
     """
     import re as _re
     from datetime import datetime
+
     from .utils import normalize_ticker
 
     code = normalize_ticker(ticker)
@@ -310,10 +310,7 @@ def get_insider_change_chart(
 
     lines = ["# 增减持"]
 
-    if curr_date:
-        ref_date = datetime.strptime(curr_date, "%Y-%m-%d")
-    else:
-        ref_date = datetime.now()
+    ref_date = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else datetime.now()
 
     lines.append(f"\n数据日期: {ref_date.strftime('%Y-%m-%d')}")
 

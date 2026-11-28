@@ -122,10 +122,7 @@ def get_margin_detail_structured(
     market_map = {"sh": "沪市", "sz": "深市", "bj": "北交所"}
     market_label = market_map.get(market, market)
 
-    if curr_date:
-        ref_date = datetime.strptime(curr_date, "%Y-%m-%d")
-    else:
-        ref_date = datetime.now()
+    ref_date = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else datetime.now()
     date_display = curr_date or ref_date.strftime("%Y-%m-%d")
 
     df = None
@@ -236,10 +233,7 @@ def get_margin_market_stat_structured(
     market_map = {"total": "全市场", "sh": "沪市", "sz": "深市"}
     market_label = market_map.get(market, market)
 
-    if curr_date:
-        ref_date = datetime.strptime(curr_date, "%Y-%m-%d")
-    else:
-        ref_date = datetime.now()
+    ref_date = datetime.strptime(curr_date, "%Y-%m-%d") if curr_date else datetime.now()
 
     start_date = (ref_date - timedelta(days=90)).strftime("%Y%m%d")
     end_date = ref_date.strftime("%Y%m%d")

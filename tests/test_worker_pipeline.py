@@ -13,7 +13,7 @@ import pytest
 
 import tradingagents_api.runner as runner
 from tradingagents_api.runner.broker import MemoryQueueBroker, set_broker
-from tradingagents_api.runner.task_state import TaskState, get_task, register_task
+from tradingagents_api.runner.task_state import TaskState, register_task
 from tradingagents_api.runner.worker import execute_job
 from tradingagents_api.schemas import AnalyzeRequest
 

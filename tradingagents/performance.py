@@ -19,8 +19,8 @@
 from __future__ import annotations
 
 import statistics
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass
+from typing import Any
 
 from tradingagents.agents.utils.rating import RATINGS_5_TIER
 
@@ -29,7 +29,7 @@ from tradingagents.agents.utils.rating import RATINGS_5_TIER
 MIN_MEANINGFUL_SAMPLE = 20
 
 
-def _parse_pct(value: Optional[str]) -> Optional[float]:
+def _parse_pct(value: str | None) -> float | None:
     """把记忆日志里的 "+5.0%" 解析回 0.05。解析不了返回 None（不当成 0）。"""
     if not value:
         return None
@@ -40,7 +40,7 @@ def _parse_pct(value: Optional[str]) -> Optional[float]:
         return None
 
 
-def _parse_holding_days(value) -> Optional[int]:
+def _parse_holding_days(value) -> int | None:
     """解析持有天数。记忆日志的格式是 `5d`，不是裸数字。"""
     if value is None:
         return None
@@ -64,8 +64,8 @@ class DecisionRecord:
     ticker: str
     rating: str
     raw_return: float
-    alpha_return: Optional[float]
-    holding_days: Optional[int]
+    alpha_return: float | None
+    holding_days: int | None
 
 
 @dataclass
@@ -76,17 +76,17 @@ class GroupStats:
     # ⚠️ 命名即口径：下面两个是**标的涨跌**，不是"决策对不对"。
     # 给出 Sell 评级后股价下跌，是判断正确，但 up_rate 会把它记成 0。
     # 衡量判断准不准的是 direction_accuracy。
-    up_rate: Optional[float] = None
-    outperform_rate: Optional[float] = None
-    direction_accuracy: Optional[float] = None
+    up_rate: float | None = None
+    outperform_rate: float | None = None
+    direction_accuracy: float | None = None
     directional_count: int = 0
-    avg_return: Optional[float] = None
-    median_return: Optional[float] = None
-    avg_alpha: Optional[float] = None
-    best: Optional[float] = None
-    worst: Optional[float] = None
+    avg_return: float | None = None
+    median_return: float | None = None
+    avg_alpha: float | None = None
+    best: float | None = None
+    worst: float | None = None
 
-    def as_dict(self) -> Dict[str, Any]:
+    def as_dict(self) -> dict[str, Any]:
         return {
             "count": self.count,
             "up_rate": self.up_rate,
@@ -101,7 +101,7 @@ class GroupStats:
         }
 
 
-def _stats(records: List[DecisionRecord]) -> GroupStats:
+def _stats(records: list[DecisionRecord]) -> GroupStats:
     if not records:
         return GroupStats()
     raws = [r.raw_return for r in records]
@@ -136,13 +136,13 @@ def _stats(records: List[DecisionRecord]) -> GroupStats:
     )
 
 
-def load_records(entries: List[dict]) -> List[DecisionRecord]:
+def load_records(entries: list[dict]) -> list[DecisionRecord]:
     """从 TradingMemoryLog 解析出的条目里取已结算的那些。
 
     未结算（pending）和 raw 收益解析不出来的都跳过——把解析失败当成 0% 收益会
     悄悄把统计拉向中性，正是这类报表最容易骗人的地方。
     """
-    records: List[DecisionRecord] = []
+    records: list[DecisionRecord] = []
     for e in entries:
         if e.get("pending"):
             continue
@@ -165,7 +165,7 @@ def load_records(entries: List[dict]) -> List[DecisionRecord]:
     return records
 
 
-def rating_monotonicity(by_rating: Dict[str, GroupStats]) -> Optional[bool]:
+def rating_monotonicity(by_rating: dict[str, GroupStats]) -> bool | None:
     """更看好的评级，实际收益是不是真的更高？
 
     这是"这套 agent 准不准"最直接的检验：五档评级从 Buy 到 Sell，平均 alpha
@@ -176,10 +176,10 @@ def rating_monotonicity(by_rating: Dict[str, GroupStats]) -> Optional[bool]:
     if any(g is None or g.count == 0 or g.avg_alpha is None for g in ordered):
         return None
     values = [g.avg_alpha for g in ordered]
-    return all(a >= b for a, b in zip(values, values[1:]))
+    return all(a >= b for a, b in zip(values, values[1:], strict=False))
 
 
-def summarize(entries: List[dict]) -> Dict[str, Any]:
+def summarize(entries: list[dict]) -> dict[str, Any]:
     """汇总记忆日志里的全部决策。
 
     Args:
@@ -193,14 +193,14 @@ def summarize(entries: List[dict]) -> Dict[str, Any]:
     pending = sum(1 for e in entries if e.get("pending"))
     records = load_records(entries)
 
-    by_rating: Dict[str, GroupStats] = {}
+    by_rating: dict[str, GroupStats] = {}
     for rating in RATINGS_5_TIER:
         by_rating[rating] = _stats([r for r in records if r.rating == rating])
     others = [r for r in records if r.rating not in RATINGS_5_TIER]
     if others:
         by_rating["Unknown"] = _stats(others)
 
-    by_ticker: Dict[str, GroupStats] = {}
+    by_ticker: dict[str, GroupStats] = {}
     for ticker in sorted({r.ticker for r in records}):
         by_ticker[ticker] = _stats([r for r in records if r.ticker == ticker])
 
@@ -232,15 +232,15 @@ def summarize(entries: List[dict]) -> Dict[str, Any]:
     }
 
 
-def _pct(value: Optional[float], digits: int = 1) -> str:
+def _pct(value: float | None, digits: int = 1) -> str:
     return "—" if value is None else f"{value:+.{digits}%}"
 
 
-def _rate(value: Optional[float]) -> str:
+def _rate(value: float | None) -> str:
     return "—" if value is None else f"{value:.1%}"
 
 
-def format_report(summary: Dict[str, Any]) -> str:
+def format_report(summary: dict[str, Any]) -> str:
     """把统计结果排成给人看的文本。"""
     if summary["resolved"] == 0:
         return (
@@ -251,7 +251,7 @@ def format_report(summary: Dict[str, Any]) -> str:
             f"或等持有期结束后重新跑一次该股票。"
         )
 
-    lines: List[str] = ["# 决策绩效统计", ""]
+    lines: list[str] = ["# 决策绩效统计", ""]
     if summary["date_range"]:
         lines.append(f"区间：{summary['date_range'][0]} → {summary['date_range'][1]}")
     lines.append(

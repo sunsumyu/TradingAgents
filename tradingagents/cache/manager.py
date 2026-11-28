@@ -15,18 +15,19 @@ import logging
 import re
 import threading
 import time
-from contextlib import contextmanager
+from collections.abc import Callable, Generator
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, Callable, Generator, Optional
+from typing import Any
 
-from tradingagents.config import PG_DSN, DATA_CACHE_DIR
+from tradingagents.config import DATA_CACHE_DIR, PG_DSN
 
 logger = logging.getLogger(__name__)
 
 # ── PostgreSQL connection pool (lazy) ─────────────────────────────────────────
 
 _pg_pool: Any = None
-_pg_available: Optional[bool] = None  # None = not yet attempted
+_pg_available: bool | None = None  # None = not yet attempted
 
 _CREATE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS data_cache (
@@ -64,7 +65,6 @@ def _get_pg_pool():
     if _pg_pool is not None:
         return _pg_pool
     try:
-        import psycopg2
         from psycopg2 import pool
         _pg_pool = pool.ThreadedConnectionPool(1, 10, PG_DSN)
         _pg_available = True
@@ -269,16 +269,15 @@ class CacheManager:
         # Phase 13 batch: macro features now emit structured payloads
         # (parsers changed) — bumped to invalidate the passthrough-era cache
         "macro_gdp": "2.2",
-        "macro_cpi": "2.1",
         "macro_pmi": "2.1",
         "macro_overview": "2.0",
-        # Stock info panel (Phase 11)
-        "stock_info_panel": "1.0",
         # Phase 13 batch: ipo features now emit structured payloads
         "ipo_declaration": "2.1",
         "ipo_listing": "2.1",
         # Phase 13 batch: margin features now emit structured payloads
-        "margin_detail": "2.1",
+        # 2026-11-28: 升版本作废旧缓存——ruff F811 修复曾短暂使 _call_margin_detail
+        # 闭包捕获旧绑定，integration 测试期间真实函数把 2099-12-31 空载荷写入 PG
+        "margin_detail": "2.2",
         "margin_market_stat": "2.1",
         # 2026-09-29: margin_industry re-sourced to RPTA_WEB_BKJYMXN (was a
         # placeholder overview) — structured board distribution now.
@@ -313,7 +312,6 @@ class CacheManager:
         # 升版本作废，避免旧空缓存命中后结构化面板拿不到 items；2.1 = 增减持列名归一 +
         # SZSE 直连分页改版后再失效一次）
         "insider_change_chart": "2.1",
-        "macro_overview": "2.0",
         "stock_info_panel": "2.0",
         # 2026-09-29: get_macro_cpi 修「取最老 20 条」为「最新 20 条」，升版本作废旧缓存
         "macro_cpi": "2.0",
@@ -569,10 +567,8 @@ class CacheManager:
 
     def close(self):
         if self._sqlite:
-            try:
+            with suppress(Exception):
                 self._sqlite.close()
-            except Exception:
-                pass
 
     # ── PostgreSQL internals ──────────────────────────────────────────────
 
@@ -826,7 +822,7 @@ def clear_cache(ticker: str | None = None, feature: str | None = None):
     # No ticker: clear every known cache namespace.
     # 1. Live CacheManager instances (covers the PG backend — SQLite files
     #    may not exist for PG-backed managers, so globbing alone misses them)
-    for t, mgr in list(_instances.items()):
+    for mgr in list(_instances.values()):
         mgr.clear(feature)
     # 2. Remaining PG rows (e.g. "MARKET" namespace not yet instantiated)
     pool = _get_pg_pool()

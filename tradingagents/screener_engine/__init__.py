@@ -13,14 +13,14 @@ Usage::
     templates = engine.get_templates()
 """
 
+from .engine import ScreenerEngine
 from .models import (
+    SCREEN_FIELDS,
     Filter,
     FilterOperator,
     ScreenerResult,
     ScreenerTemplate,
-    SCREEN_FIELDS,
 )
-from .engine import ScreenerEngine
 
 __all__ = [
     "Filter",

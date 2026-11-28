@@ -66,7 +66,6 @@ class TestLoadOhlcvAstockRouting:
 @pytest.mark.unit
 class TestSnapshotAstockRouting:
     def test_snapshot_builder_uses_astock_loader(self, monkeypatch):
-        from tradingagents.dataflows.a_stock import load_ohlcv_astock
 
         monkeypatch.setattr(
             validator, "load_ohlcv", lambda s, d: _astock_frame()

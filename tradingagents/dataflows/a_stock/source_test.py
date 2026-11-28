@@ -129,7 +129,11 @@ def test_postgres():
         import psycopg2
 
         from tradingagents.config import (
-            PG_DB, PG_HOST, PG_PASSWORD, PG_PORT, PG_USER,
+            PG_DB,
+            PG_HOST,
+            PG_PASSWORD,
+            PG_PORT,
+            PG_USER,
         )
 
         conn = psycopg2.connect(

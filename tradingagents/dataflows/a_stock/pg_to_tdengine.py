@@ -20,12 +20,11 @@ Usage::
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import logging
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from tradingagents.cache.manager import _get_pg_pool
@@ -141,11 +140,11 @@ def write_to_tdengine(td_conn, ticker: str, market: str, bars: list[dict], data_
 
         o = float(bar.get("open", 0))
         h = float(bar.get("high", 0))
-        l = float(bar.get("low", 0))
+        low = float(bar.get("low", 0))
         c = float(bar.get("close", 0))
         v = int(float(bar.get("volume", 0)))
         a = float(bar.get("amount", o * v))
-        values_list.append(f"({ts_ms}, {o}, {h}, {l}, {c}, {v}, {a})")
+        values_list.append(f"({ts_ms}, {o}, {h}, {low}, {c}, {v}, {a})")
 
     if not values_list:
         return 0
@@ -209,11 +208,8 @@ def migrate(data_type: str):
             continue
 
         all_bars = []
-        for trade_date, result_json in rows:
-            if isinstance(result_json, str):
-                day_bars = json.loads(result_json)
-            else:
-                day_bars = result_json
+        for _trade_date, result_json in rows:
+            day_bars = json.loads(result_json) if isinstance(result_json, str) else result_json
             if isinstance(day_bars, list):
                 all_bars.extend(day_bars)
             else:

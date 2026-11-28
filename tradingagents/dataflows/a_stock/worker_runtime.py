@@ -22,6 +22,7 @@ keeps the log readable without changing how the worker is started.
 from __future__ import annotations
 
 import atexit
+import contextlib
 import logging
 import os
 import sys
@@ -42,10 +43,8 @@ if os.name == "nt":  # pragma: no cover - platform split
 
     def _unlock(fh) -> None:
         fh.seek(LOCK_OFFSET)
-        try:
+        with contextlib.suppress(OSError):
             msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        except OSError:
-            pass
 else:  # pragma: no cover - platform split
     import fcntl
 
@@ -57,10 +56,8 @@ else:  # pragma: no cover - platform split
             return False
 
     def _unlock(fh) -> None:
-        try:
+        with contextlib.suppress(OSError):
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-        except OSError:
-            pass
 
 
 class AlreadyRunning(RuntimeError):
@@ -112,7 +109,7 @@ class InstanceLock:
         self.path = get_worker_lock_path(name, lock_dir)
         self._fh = None
 
-    def __enter__(self) -> "InstanceLock":
+    def __enter__(self) -> InstanceLock:
         self.acquire()
         return self
 
@@ -153,10 +150,8 @@ class InstanceLock:
         if self._fh is None:
             return
         _unlock(self._fh)
-        try:
+        with contextlib.suppress(OSError):
             self._fh.close()
-        except OSError:
-            pass
         self._fh = None
 
     def __exit__(self, *exc) -> None:

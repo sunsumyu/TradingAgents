@@ -8,7 +8,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-
 # ---------------------------------------------------------------------------
 # OHLCV CSV parsing
 # ---------------------------------------------------------------------------
@@ -162,7 +161,7 @@ def parse_indicator_bundle(
     for name, text in indicators.items():
         parsed = parse_indicator_text(text)
         if parsed["dates"]:
-            paired = sorted(zip(parsed["dates"], parsed["values"]))
+            paired = sorted(zip(parsed["dates"], parsed["values"], strict=False))
             parsed["dates"] = [d for d, _ in paired]
             parsed["values"] = [v for _, v in paired]
         result[name] = parsed

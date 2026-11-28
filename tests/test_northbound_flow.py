@@ -7,17 +7,16 @@ Tests:
 """
 
 from unittest.mock import MagicMock
+
 import pytest
 
 from tradingagents.dataflows.a_stock.northbound_flow import (
     format_northbound_markdown,
-    get_northbound_flow,
-    get_northbound_flow_structured,
 )
 from tradingagents_api.astock_features import (
     AstockFeatureRequest,
-    run_astock_feature,
     _parse_northbound,
+    run_astock_feature,
 )
 
 

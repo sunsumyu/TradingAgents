@@ -20,13 +20,11 @@ Usage::
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import logging
 import re
 import sys
 import time
-from datetime import timedelta
 from pathlib import Path
 
 import requests

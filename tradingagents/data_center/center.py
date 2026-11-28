@@ -14,7 +14,7 @@ from typing import Any
 import pandas as pd
 
 from .cache import CacheManager
-from .models import OHLCVBar, Quote, NewsItem, FundamentalData
+from .models import FundamentalData, NewsItem, Quote
 
 logger = logging.getLogger(__name__)
 
@@ -232,8 +232,9 @@ class DataCenter:
             List of NewsItem objects.
         """
         try:
-            from tradingagents.dataflows.interface import route_to_vendor
             from datetime import datetime, timedelta
+
+            from tradingagents.dataflows.interface import route_to_vendor
 
             start_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
             end_date = datetime.now().strftime("%Y-%m-%d")

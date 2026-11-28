@@ -8,9 +8,8 @@ the valid 6-digit code "600733".
 import pytest
 
 from tradingagents.markets.detector import (
-    detect_market_type,
-    normalize_astock_ticker,
     _try_fix_astock_ticker,
+    detect_market_type,
 )
 
 

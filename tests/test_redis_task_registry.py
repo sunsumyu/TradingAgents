@@ -87,7 +87,7 @@ def test_redis_max_active_concurrency_cap(registry):
         registry.register_idempotent(
             idem_key=f"key:{i}",
             fingerprint=f"fp_{i}",
-            factory=lambda i=i: TaskState(f"task-{i}", f"T{i}", req),
+            factory=lambda i=i: TaskState(f"task-{i}", f"T{i}", req),  # noqa: B023 — registry 同轮同步调用
             explicit=True,
             max_active=3,
         )

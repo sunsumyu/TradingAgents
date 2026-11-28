@@ -14,12 +14,11 @@ Usage::
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import logging
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 import requests
@@ -71,7 +70,7 @@ def load_progress() -> dict:
     if not PROGRESS_FILE.exists():
         return {"completed_stocks": [], "total_bars": 0, "total_days": 0}
     try:
-        with open(PROGRESS_FILE, "r") as f:
+        with open(PROGRESS_FILE) as f:
             return json.load(f)
     except Exception:
         return {"completed_stocks": [], "total_bars": 0, "total_days": 0}

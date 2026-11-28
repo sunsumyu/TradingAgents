@@ -372,12 +372,12 @@ def get_combined_market_overview() -> dict[str, Any]:
     - 新浪: A 股全量排行 + 板块排行 + 市场宽度
     - 东财: 指数分时趋势 (241 点)
     """
+    from .eastmoney_client import get_index_trends_em
     from .sina_market import (
-        get_combined_stock_ranking,
         get_combined_board_ranking,
         get_combined_market_breadth,
+        get_combined_stock_ranking,
     )
-    from .eastmoney_client import get_index_trends_em
 
     # 指数分时 (东财)
     secids = {
@@ -421,7 +421,6 @@ def get_combined_market_overview() -> dict[str, Any]:
 
 def _get_news_unified(limit: int = 30) -> list[dict]:
     """获取市场资讯 — 尝试多个新闻源。"""
-    news = []
     # 复用现有的新闻获取逻辑
     return get_market_news(limit)
 

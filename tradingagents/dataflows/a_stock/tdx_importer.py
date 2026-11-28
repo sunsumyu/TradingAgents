@@ -16,12 +16,12 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
-import os
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 from tradingagents.cache.manager import _get_pg_pool
@@ -79,7 +79,7 @@ def load_progress() -> dict:
     if not PROGRESS_FILE.exists():
         return {"completed_stocks": [], "total_bars": 0, "total_days": 0}
     try:
-        with open(PROGRESS_FILE, "r") as f:
+        with open(PROGRESS_FILE) as f:
             return json.load(f)
     except Exception:
         return {"completed_stocks": [], "total_bars": 0, "total_days": 0}
@@ -132,10 +132,8 @@ def import_stock(code: str, years: float, pool, delay: float) -> tuple[int, int,
                     logger.debug(f"{code}: empty result, backing off to {current_delay:.1f}s")
                     time.sleep(current_delay)
                     # Recreate client
-                    try:
+                    with contextlib.suppress(Exception):
                         client = Quotes.factory(market='std')
-                    except Exception:
-                        pass
                     if empty_count >= 10:
                         # Give up on this stock
                         logger.info(f"{code}: too many empty results, skipping")
