@@ -4,6 +4,13 @@
 > 配套文档：功能视角见 [`FEATURES.md`](FEATURES.md)；模块设计原则见 [`specs/2026-08-29-tdx-style-platform-design.md`](specs/2026-08-29-tdx-style-platform-design.md)。
 >
 > 本文所有内容基于 2026-08-29 代码库实际实现核实，非设计稿照抄。
+>
+> **2026-12-06 回标（只标注、不回改正文）**：以下事实已与 2026-08-29 不同，以本节为准——
+> ① 后端默认端口是 `8800`（`tradingagents/config.py` 的 `BACKEND_PORT`），正文里的 `8420` 是旧值；
+> ② 前端后端地址由 `tradingagents_gui/src/lib/backendUrl.ts` 统一提供，可用 `VITE_BACKEND_URL` 覆盖，不再硬编码在 `api.ts`；
+> ③ 可选依赖新增 `platform`、`export`（§1.2、§10.1 已同步），`dev` 增加 `fakeredis[lua]`；
+> ④ 测试基线：后端 1623 passed + 2 skipped，前端 58 文件 307 passed；CI 矩阵为 Python 3.11–3.13；
+> ⑤ 各批次交付记录见 [`DELIVERY_LOG.md`](DELIVERY_LOG.md)。
 
 ---
 
@@ -38,6 +45,7 @@
 ```bash
 # 克隆后可编辑安装（按需选 extras）
 pip install -e ".[gui,dev]"            # 基础 + API 服务 + 测试工具
+pip install -e ".[platform]"           # + 平台运行时依赖（PG 缓存 / TDengine / RabbitMQ·Redis 队列 / 东财 TLS 指纹 / BaoStock 导入）
 pip install -e ".[astock]"             # + akshare A股数据源
 pip install -e ".[backtest]"           # + akquant 回测（含 polars/pyarrow/plotly）
 pip install -e ".[bedrock]"            # + langchain-aws
@@ -571,10 +579,12 @@ ChartHeader（代码/现价/涨跌幅 + AlertPanel 弹层）
 
 | extra | 内容 | 何时装 |
 |-------|------|--------|
-| dev | ruff / pytest / pytest-subtests | 开发必装 |
+| dev | ruff / pytest / pytest-subtests / fakeredis[lua] | 开发必装（`fakeredis[lua]` 供 `test_redis_task_registry.py` 执行 Lua 脚本） |
 | gui | fastapi / granian / uvicorn | API 服务 |
+| platform | baostock / curl_cffi / psycopg2-binary / pika / redis / taos-ws-py | 平台运行时：PG 缓存、TDengine、RabbitMQ·Redis 队列、东财 TLS 指纹、BaoStock 导入 |
 | astock | akshare | A股数据 |
 | backtest | akquant | 回测 |
+| export | matplotlib | 服务端图表 PNG 导出 |
 | bedrock | langchain-aws | AWS Bedrock |
 
 ### 10.2 一键启动流程（start_gui.py）
