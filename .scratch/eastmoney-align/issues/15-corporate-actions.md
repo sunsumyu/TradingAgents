@@ -4,12 +4,13 @@
 
 **Blocked by:** None
 
-**Status:** 质押+回购 done (2026-09-27)；商誉/增发无源已登记
+**Status:** 质押+回购 done (2026-09-27)；商誉/增发无源已登记 → 后续已接入（Phase 15.01 商誉、Phase 15.02 增发配股；2026-12-06 回标）
 
 - [x] 探测 reportName（详见下）
 - [x] 数据函数 + parser + 注册（质押 3 key TTL 24h；回购默认 4h/24h）
 - [x] 测试 + 前端面板 + 市场页注册（质押/回购）
-- [ ] 商誉/增发：无可核实端点，维持登记（见探测记录）
+- [x] 商誉/增发：无可核实端点，维持登记（见探测记录）
+  → 已接入：Phase 15.01 商誉四表（`goodwill_market` / `goodwill_industry` / `goodwill_stock` / `goodwill_predict`），Phase 15.02 增发配股（`rights_issue`）。2026-12-06 回标，核对 FEATURE_TABLE 确认 key 存在
 
 
 ---

@@ -3,8 +3,13 @@
 All route logic lives in ``routers/`` modules.  This file owns only the
 FastAPI application instance, CORS, router wiring, and the CLI entry point.
 
-Run with:
-    granian tradingagents_api.server:app --interface asgi --host 0.0.0.0 --port 8420
+Production (what ``start_gui.py`` launches via ``_start_backend.py``; the
+default host/port come from ``tradingagents.config``, 127.0.0.1:8800):
+    python -m granian --interface asgi --host 127.0.0.1 --port 8800 tradingagents_api.server:app
+
+Dev reload (``python -m tradingagents_api.server``): uvicorn on 0.0.0.0:8000.
+There is no authentication layer, so that entry point is reachable from the
+LAN — use it only on a trusted network.
 """
 
 from __future__ import annotations
@@ -90,7 +95,7 @@ for _router in (
 
 
 def main():
-    """Run the server with granian."""
+    """Run the server with uvicorn in reload mode (dev entry; binds 0.0.0.0:8000)."""
     import uvicorn
 
     logging.basicConfig(

@@ -4,12 +4,13 @@
 
 **Blocked by:** None
 
-**Status:** 可转债 done (2026-09-27)；期权龙虎榜未探测
+**Status:** 可转债 done (2026-09-27)；期权龙虎榜未探测 → Phase 16.03 已接入（2026-12-06 回标）
 
 - [x] 探测可转债报表：`RPT_BOND_CB_LIST` ✅（kzz 页源提取 + efinance 库互证）
 - [x] 数据函数 + parser + 注册
 - [x] 测试 + 前端面板 + 市场页注册
-- [ ] 期权龙虎榜：未探测（后续照页源抓取法）
+- [x] 期权龙虎榜：未探测（后续照页源抓取法）
+  → 已接入：Phase 16.03 东财数据中心 ETF 期权会员榜单，feature `option_billboard`（模块 `option_billboard.py`）。2026-12-06 回标，核对 FEATURE_TABLE 确认 key 存在
 
 
 ---
